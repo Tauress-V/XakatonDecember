@@ -1,8 +1,8 @@
 # FoodFlow
 
-FoodFlow — аналитическая платформа для университетских столовых, кафе и других точек питания. Проект загружает продажи, производство и списания в SQLite, анализирует поток по чекам и продажи блюд-заместителей, строит прогноз нагрузки и предоставляет консоль для проверки результатов.
+FoodFlow — аналитическая платформа для университетских столовых, кафе и других точек питания. Проект загружает продажи, производство и списания в SQLite, прогнозирует нагрузку и спрос, подбирает производственные партии и формирует рекомендации для кампуса.
 
-Стек проекта — Python 3.11+, SQLite, SQLAlchemy 2.x, Pandas, Pytest и Git. Интерфейс на Streamlit, графики на Plotly, рекомендации и предзаказы относятся к следующим этапам.
+Стек проекта — Python 3.11+, SQLite, SQLAlchemy 2.x, Pandas, Pytest и Git. Интерфейс на Streamlit, графики на Plotly и предзаказы относятся к следующим этапам.
 
 ## Запуск
 
@@ -38,6 +38,9 @@ python -m scripts.import_dataset --db data/processed/other.sqlite3 --dataset-dir
 | `core/traffic.py` | Временные ряды, тепловые карты, пики и корреляции со сдвигом |
 | `core/substitutes.py` | Сравнение направленных пар блюд и анализ потока и продаж заменителя |
 | `core/forecast.py` | Прогноз числа чеков и нагрузки, динамика и проверка прогноза |
+| `core/production.py` | Спрос по блюдам, подбор партий, сравнение сценариев и проверка производства |
+| `core/recommendations.py` | Правила балансировки, недельный план и экспорт CSV |
+| `core/economics.py` | Расчёты производства, условного перенаправления, выручки и списаний в Decimal |
 | `scripts/` | Команды инициализации, импорта и консоль разработчика |
 | `data/raw/` | Четыре исходных CSV и оригинальный README.txt |
 | `data/processed/` | Локальная база и результаты обработки |
@@ -111,6 +114,7 @@ python -m scripts.import_dataset --standard-csv data/raw/library_sales.csv --ven
 | `get_venues(session, venue_ids=None)` | Список всех или выбранных заведений |
 | `add_venue(session, *, name, venue_type, ownership_type="unknown", campus_ids=())` | Создаёт заведение и связи с кампусами |
 | `get_menu(session, venue_id)` | Позиции меню заведения |
+| `get_menu_item(session, dish_id)` | Позиция меню или `None` |
 | `get_receipts(session, *, venue_ids=None, start=None, end=None)` | Чеки с фильтрами по заведениям и времени покупки |
 | `get_receipt_items(session, *, venue_ids=None, start=None, end=None)` | Позиции чеков с теми же фильтрами |
 | `get_production(session, *, venue_ids=None, start=None, end=None)` | Производство и списания с фильтрами по заведениям и датам |
@@ -246,4 +250,98 @@ with Session(make_engine()) as session:
     backtest = forecast.backtest_forecast(session, venue_ids=selected_venue_ids)
     st.dataframe(backtest.daily)
     st.dataframe(backtest.mae)
+```
+
+## Производство и рекомендации
+
+В консоли используются пункты 12–18.
+
+| Пункт | Действие |
+|---|---|
+| 12 | Прогноз спроса по блюду и дате |
+| 13 | Подбор партий и сравнение с базовым производством по одному блюду |
+| 14 | Производственный план на выбранный день |
+| 15 | Проверка производственного алгоритма на учебном датасете |
+| 16 | Нагрузка и альтернативы для выбранного временного диапазона |
+| 17 | Недельный план для выбранного кампуса |
+| 18 | Экспорт недельного плана в новый CSV с UTF-8 BOM для Excel |
+
+Размер партии, единицу партии и время приготовления задают через пункт 9, действие 2. Цена и себестоимость редактируются через действие 3. Последняя подтверждённая настройка сохраняется в SQLite. При проверке производства можно передать демонстрационный размер партии на один запуск без записи в базу. Для прогноза нагрузки действуют настройки пропускной способности и часов работы из того же пункта 9.
+
+### Интерфейсы этапа 3
+
+`observed_dates` имеет тот же смысл, что в аналитике. Для недельного плана обе календарные границы включаются. Для дневных интервалов конец времени исключается. `campus_id` можно опустить, если в базе ровно один кампус. `venue_ids` ограничивает выбор внутри кампуса, включая набор альтернатив.
+
+| Функция | Возвращаемые данные |
+|---|---|
+| `production.forecast_dish_demand(session, dish_id, forecast_date, *, method="max", safety_stock=0, observed_dates=None)` | `DishDemand` с числом дней, минимумом, максимумом, средним, целевым объёмом и признаками полной распродажи |
+| `production.choose_batches(expected_demand, target_demand, batch_size, price, unit_cost, *, allowed_shortage=0, reserved_portions=0)` | `BatchPlan` с целочисленным числом партий и денежными результатами |
+| `production.optimize_production(session, dish_id, forecast_date, *, method="max", safety_stock=0, allowed_shortage=0, reserved_portions=0, baseline_production=None, observed_dates=None)` | `ProductionPlan` с базовым и новым сценарием, разницами и объяснением |
+| `production.generate_production_plan(session, forecast_date, *, venue_ids=None, method="max", safety_stock=0, allowed_shortage=0, observed_dates=None)` | DataFrame по блюдам с планами или причинами недоступности |
+| `production.backtest_production(session, *, venue_ids=None, train_start=date(2026, 11, 9), train_end=date(2026, 11, 21), test_start=date(2026, 11, 23), test_end=date(2026, 11, 28), batch_sizes=None, method="max", safety_stock=0, allowed_shortage=0, observed_dates=None)` | `ProductionBacktest` с таблицами `daily` и `summary`. `batch_sizes` отображает ID блюда в целочисленный размер партии, границы окончания периодов исключаются |
+| `production.production_plan_record(plan)` | Словарь полей базового и рекомендуемого сценариев для таблиц |
+| `recommendations.generate_load_recommendations(session, day, start_time, end_time, *, campus_id=None, venue_ids=None, interval_minutes=15, acceptance_rate=Decimal("0.5"), observed_dates=None, production_plans=None)` | Список `LoadRecommendation`. `production_plans` связывает ID блюда с дневным производственным планом для отдельного сценария списаний |
+| `recommendations.recommendation_record(rec)` | Словарь полей рекомендации и доступной условной оценки |
+| `recommendations.generate_weekly_recommendations(session, start_date, end_date, *, start_time, end_time, campus_id=None, venue_ids=None, interval_minutes=15, method="max", safety_stock=0, allowed_shortage=0, acceptance_rate=Decimal("0.5"), observed_dates=None)` | DataFrame с временными рекомендациями, дневным производством и причинами недоступности |
+| `recommendations.export_weekly_recommendations(plan, path)` | Сохраняет CSV с BOM и возвращает путь. Существующий файл сохраняется, а операция сообщает об ошибке |
+| `economics.production_economics(prepared, expected_demand, price, unit_cost)` | `ProductionEconomics` с продажами, списаниями, дефицитом, выручкой и себестоимостью |
+| `economics.estimate_transfer(source_expected, source_capacity, target_expected, target_capacity, *, acceptance_rate=Decimal("0.5"))` | `TransferEstimate` с превышением, резервом и условным объёмом перенаправления |
+| `economics.estimate_revenue_impact(transfer, source_expected, *, eligible_receipts, total_receipts, source_price, target_price)` | `RevenueImpact` либо отсутствие оценки |
+| `economics.estimate_waste_impact(prepared, baseline_demand, substitutions, *, unit_cost=None)` | `WasteImpact` при фиксированном объёме производства |
+
+Прогноз нагрузки переиспользует `forecast.compare_load` и `forecast.forecast_series`. Для рекомендаций `forecast_series` получает `allow_partial_hours=True` и возвращает только полные для заведения интервалы работы, если выбранный диапазон захватывает закрытое время. По умолчанию `forecast_series` требует доступности на весь диапазон.
+
+### Спрос, партии и проверка производства
+
+История сопоставляется по ID блюда, дню недели и дате строго до прогноза. Порции считаются по `quantity`. День с нулём продаж включается, если положительное приготовление подтверждает доступность блюда. У кафе дни без продаж конкретного блюда по умолчанию исключаются. День полной распродажи фиксируется при положительном приготовлении, продажах не меньше приготовленного и нулевых списаниях. Ограничение такого показателя в том, что при исчерпании блюда реальные покупки могли бы оказаться выше зарегистрированных.
+
+`expected_demand` равен среднему продаж. `target_demand` равен максимуму или среднему продаж плюс страховой запас. Оба значения при необходимости повышаются до количества зарезервированных порций. Заказы могут уже входить в оценку спроса, поэтому их объём используется как нижняя граница. Базовое округление даёт `ceil(target_demand / batch_size)` партий. Из целочисленных вариантов до этого количества выбирается план с максимальным финансовым результатом. Допустимый объём составляет не менее `max(reserved_portions, target_demand − allowed_shortage)`. При равенстве выигрывает меньший дефицит, затем меньшие списания.
+
+Для каждого сценария `sold = min(prepared, expected)`, `waste = max(0, prepared − expected)` и `shortage = max(0, expected − prepared)`. Выручка равна `sold × price`, себестоимость выпуска — `prepared × unit_cost`, а стоимость списаний — `waste × unit_cost`. Финансовый результат равен выручке минус себестоимость выпуска. Он не включает постоянные расходы и прочие издержки. Списания входят в затраты на выпуск, поэтому стоимость списаний учитывается отдельно как аналитический показатель и повторно из результата не вычитается.
+
+База сравнения — указанный пользователем объём или историческое среднее приготовленного за тот же день недели. Прогнозные сценарии используют одинаковый ожидаемый спрос и цены меню. Цена меню при первоначальном импорте берётся из последней наблюдаемой продажи и может требовать подтверждения. Вместимость оборудования и длительность приготовления в расчёте партий не участвуют.
+
+При проверке 9–20 ноября обучающие продажи, цены и себестоимость определяют рекомендуемый объём. Для 23–27 ноября измеренные продажи и списания выводятся отдельно. Продажи нового плана ограничены исторически проданными порциями. Условная выручка оценивается по взвешенной исторической цене дня, новые затраты — по себестоимости порции этого дня. Данные проверочной недели применяются только на этапе оценки. В сводные суммы входят дни, где доступны оба сценария. Исторические продажи могут недооценивать фактический спрос, поэтому результаты являются условной проверкой при наблюдавшемся спросе.
+
+### Балансировка и условная экономика
+
+Каждый проблемный интервал оценивается отдельно. Нагрузка свыше 75% вызывает предупреждение, свыше 100% — рекомендацию разгрузки. Альтернатива выбирается среди активных заведений кампуса с нагрузкой до 75% в том же интервале. Подтверждённые часы работы имеют приоритет, затем выбирается меньшая нагрузка. Для неизвестных часов выводится предупреждение. При наличии направленных связей выводятся блюда-заместители и текущие цены обоих блюд.
+
+Верхняя оценка перераспределения — минимум перегрузки исходного заведения и свободного резерва альтернативы. Объём после учёта согласия равен этой оценке, умноженной на коэффициент согласия. Значение 0,5 — демонстрационное допущение. Для оценки выручки выбирается одна пара блюд с известными ценами и наибольшим числом подходящих исторических покупок. Подходящая покупка состоит из одной строки чека с одной порцией исходного блюда. Прогнозируемая доля таких чеков ограничивает количество замен. Выручка исходной точки уменьшается на стоимость заменённых покупок, выручка альтернативы увеличивается на стоимость заменителей. Для расчёта изменения выручки кампуса складываются именно эти две разницы.
+
+Если есть дневной план выпуска исходного блюда, влияние перенаправления на его списания рассчитывается при фиксированном выпуске и пониженном спросе. Этот сценарий отделён от экономического сравнения производственных планов. Выручка и списания выводятся как оценки отдельных рекомендаций без суммирования в гарантированный недельный эффект. Данные о списаниях альтернативы появляются только при наличии отдельной основы для расчёта; текущий сценарий оценивает списания исходного блюда. План не назначает заведения конкретным людям, а расчёт потока по чекам не гарантирует уменьшения очереди.
+
+### Пример вызовов из будущего интерфейса
+
+```python
+from dataclasses import asdict
+from datetime import date, time
+
+from sqlalchemy.orm import Session
+
+from core import production, recommendations
+from core.database.connection import make_engine
+
+day = date(2026, 12, 4)
+with Session(make_engine()) as session:
+    demand = production.forecast_dish_demand(session, selected_dish_id, day, safety_stock=2)
+    st.write(asdict(demand))
+    try:
+        plan = production.optimize_production(session, selected_dish_id, day, allowed_shortage=1)
+        st.write(production.production_plan_record(plan))
+    except production.ProductionError as error:
+        st.warning(str(error))
+
+    st.dataframe(production.generate_production_plan(session, day, venue_ids=selected_venue_ids))
+    check = production.backtest_production(session, venue_ids=selected_venue_ids, batch_sizes=demo_batch_sizes)
+    st.dataframe(check.daily)
+    rows = recommendations.generate_load_recommendations(
+        session, day, time(12, 40), time(13, 20), campus_id=selected_campus_id,
+    )
+    st.dataframe([recommendations.recommendation_record(row) for row in rows])
+    weekly = recommendations.generate_weekly_recommendations(
+        session, date(2026, 11, 30), day, campus_id=selected_campus_id,
+        start_time=time(11), end_time=time(15),
+    )
+    st.dataframe(weekly)
 ```

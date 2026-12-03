@@ -79,6 +79,10 @@ def get_menu(session: Session, venue_id: int) -> list[MenuItem]:
     ))
 
 
+def get_menu_item(session: Session, dish_id: int) -> MenuItem | None:
+    return session.get(MenuItem, dish_id)
+
+
 def _filter_sales(statement, venue_ids, start, end):
     if venue_ids is not None:
         statement = statement.where(Receipt.venue_id.in_([int(venue_id) for venue_id in venue_ids]))

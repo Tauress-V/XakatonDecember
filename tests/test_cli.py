@@ -73,3 +73,41 @@ def test_cli_confirmed_settings_persist_across_processes(demo_engine):
     assert "подтверждены" in restarted
     assert "Прогноз по интервалам" in restarted
     assert "13:20:00" in restarted
+
+
+def test_cli_stage_three_reports_and_exports(demo_engine, tmp_path):
+    with Session(demo_engine) as session, session.begin():
+        venues = repo.get_venues(session)
+        cafeteria = next(venue for venue in venues if venue.type == "cafeteria")
+        venue = str(cafeteria.id)
+        menu = repo.get_menu(session, cafeteria.id)
+        dish = str(menu[0].id)
+        for item in menu:
+            repo.update_menu_item_settings(session, item.id, batch_size=10)
+        for item in venues:
+            repo.update_venue_settings(
+                session, item.id, capacity_per_hour=36 if item.type == "cafeteria" else 80,
+                opening_time=time(10), closing_time=time(16),
+            )
+    path = tmp_path / "план.csv"
+    friday = "2026-12-04"
+    weekly = ["", friday, friday, "12:45", "13:00", "", "", "", "", ""]
+    output = run_cli(demo_engine, [
+        "12", venue, dish, friday, "", "",
+        "13", venue, dish, friday, "", "", "", "",
+        "14", venue, friday, "", "", "",
+        "15", venue, "10", "", "", "",
+        "16", venue, friday, "12:45", "13:00", "", "",
+        "17", *weekly,
+        "18", *weekly, str(path),
+        "0",
+    ])
+    assert "Не удалось выполнить действие" not in output
+    for value in (
+        "Дней полной распродажи", "Базовый и рекомендуемый сценарии", "Ожидаемый дефицит",
+        "Итоги проверки производства", "Условная экономическая оценка",
+        "Недельные рекомендации по нагрузке", "Недельные рекомендации по производству",
+        "План экспортирован",
+    ):
+        assert value in output
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf")

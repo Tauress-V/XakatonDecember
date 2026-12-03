@@ -101,6 +101,7 @@ def _availability(venue: Venue, start: time, end: time) -> str:
 def _forecast_windows(
     session: Session, venue_ids: Iterable[int] | None, forecast_date: date,
     windows: list[tuple[time, time]], observed_dates: ObservationDates | None,
+    *, allow_partial_hours: bool = False,
 ) -> ForecastComparison:
     ids = None if venue_ids is None else list(dict.fromkeys(int(venue_id) for venue_id in venue_ids))
     venues = repo.get_venues(session, ids)
@@ -114,7 +115,21 @@ def _forecast_windows(
     results = []
     for venue in venues:
         try:
-            hours = _availability(venue, windows[0][0], windows[-1][1])
+            if allow_partial_hours:
+                available_windows = []
+                availability_error = None
+                for start, end in windows:
+                    try:
+                        hours = _availability(venue, start, end)
+                    except ForecastError as exc:
+                        availability_error = exc
+                    else:
+                        available_windows.append((start, end, hours))
+                if not available_windows and availability_error is not None:
+                    raise availability_error
+            else:
+                hours = _availability(venue, windows[0][0], windows[-1][1])
+                available_windows = [(start, end, hours) for start, end in windows]
             capacity = venue.capacity_per_hour
             if capacity is None or capacity <= 0:
                 raise ForecastError(
@@ -134,7 +149,7 @@ def _forecast_windows(
             continue
 
         stamps = times.get(venue.id, {})
-        for start, end in windows:
+        for start, end, hours in available_windows:
             total = sum(_count(stamps.get(day, []), start, end) for day in days)
             expected = Fraction(total, len(days))
             duration = (datetime.combine(forecast_date, end) - datetime.combine(forecast_date, start))
@@ -173,6 +188,7 @@ def forecast_series(
     session: Session, forecast_date: date, start_time: time, end_time: time, *,
     venue_ids: Iterable[int] | None = None, interval_minutes: int = 15,
     observed_dates: ObservationDates | None = None,
+    allow_partial_hours: bool = False,
 ) -> ForecastComparison:
     _validate_times(start_time, end_time)
     step = interval_delta(interval_minutes)
@@ -182,7 +198,10 @@ def forecast_series(
         next_tick = min(stop, tick + step)
         windows.append((tick.time(), next_tick.time()))
         tick = next_tick
-    return _forecast_windows(session, venue_ids, forecast_date, windows, observed_dates)
+    return _forecast_windows(
+        session, venue_ids, forecast_date, windows, observed_dates,
+        allow_partial_hours=allow_partial_hours,
+    )
 
 
 def backtest_forecast(

@@ -8,7 +8,7 @@ import pandas as pd
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from core import analytics, forecast, substitutes, traffic
+from core import analytics, economics, forecast, production, recommendations, substitutes, traffic
 from core.config import DATABASE_PATH
 from core.database import repository as repo
 from core.database.connection import make_engine
@@ -27,6 +27,13 @@ FoodFlow — консоль разработчика
 9. Настройки заведений
 10. Выбор кампуса
 11. Проверка точности прогноза
+12. Прогноз спроса на блюдо
+13. Оптимизация производства
+14. План производства на день
+15. Проверка производственного алгоритма
+16. Рекомендации по загруженности
+17. Недельный план рекомендаций
+18. Экспорт рекомендаций в CSV
 0. Выход
 """
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
@@ -58,6 +65,31 @@ LABELS = {
     "mae": "MAE, чеков", "scored_days": "Дней с прогнозом",
     "batch_size": "Порций в партии", "batch_unit": "Единица партии",
     "cooking_minutes": "Готовится, мин",
+    "dish_name": "Блюдо", "expected_demand": "Ожидаемый спрос", "target_demand": "Целевой объём",
+    "historical_min": "Мин. продаж", "historical_max": "Макс. продаж", "sellout_days": "Дней полной распродажи",
+    "batches": "Партий", "recommended_portions": "Рекомендуется приготовить", "reason": "Обоснование",
+    "planned_expected_shortage": "Ожидаемый дефицит", "planned_expected_waste": "Ожидаемые списания",
+    "planned_writeoff_cost": "Себестоимость списаний, ₽",
+    "financial_result_change": "Изменение финансового результата, ₽", "scenario": "Сценарий",
+    "prepared": "Приготовлено", "expected_sold": "Ожидаемые продажи",
+    "expected_waste": "Ожидаемые списания", "expected_shortage": "Ожидаемый дефицит",
+    "financial_result": "Финансовый результат, ₽", "actual_sold": "Продано фактически",
+    "actual_prepared": "Приготовлено фактически", "actual_waste": "Исторические списания",
+    "modeled_waste": "Расчётные списания", "modeled_shortage": "Возможный дефицит",
+    "revenue_change": "Изменение выручки, ₽", "production_cost_change": "Изменение себестоимости, ₽",
+    "observed_dish_days": "Блюдо-дней наблюдения", "scored_dish_days": "Блюдо-дней с оценкой",
+    "forecast_load": "Средняя нагрузка, %", "peak_load": "Пиковая нагрузка, %",
+    "interval_load": "Нагрузка интервала, %", "severity": "Статус",
+    "alternative_venue_name": "Альтернатива", "alternative_load": "Нагрузка альтернативы, %",
+    "alternative_dishes": "Блюда-заместители", "transfer_potential_transfer": "Верхняя оценка, чеков",
+    "transfer_acceptance_rate": "Коэффициент согласия", "transfer_expected_transfer": "С учётом согласия, чеков",
+    "revenue_impact_modeled_substitutions": "Условные замены, покупок",
+    "revenue_impact_source_revenue_change": "Выручка источника, Δ ₽",
+    "revenue_impact_target_revenue_change": "Выручка альтернативы, Δ ₽",
+    "revenue_impact_combined_revenue_change": "Общая выручка, Δ ₽",
+    "source_waste_impact_waste_change": "Списания источника, Δ порций",
+    "source_waste_impact_writeoff_cost_change": "Себестоимость списаний источника, Δ ₽",
+    "priced_pair_source_dish_name": "Исходное блюдо", "priced_pair_substitute_dish_name": "Заменитель",
 }
 
 
@@ -343,8 +375,8 @@ def settings(session, venues):
     print(f"Начало работы — {opening if opening is not None else 'не задано'}.")
     print(f"Конец работы — {closing if closing is not None else 'не задан'}.")
 
-    action = choose("1 — изменить пропускную способность и часы, 2 — посмотреть или настроить меню, 0 — назад:",
-                    {"1": "venue", "2": "menu", "0": "back"})
+    action = choose("1 — пропускная способность и часы, 2 — меню и партии, 3 — цены и себестоимость, 0 — назад:",
+                    {"1": "venue", "2": "menu", "3": "prices", "0": "back"})
     if action == "back":
         return
     print("Enter сохраняет текущее поле, «-» очищает настройку.")
@@ -363,24 +395,205 @@ def settings(session, venues):
         return
 
     menu = repo.get_menu(session, venue.id)
-    show_table("Меню заведения", pd.DataFrame([
-        dict(dish_id=dish.id, dish=dish.name, batch_size=dish.batch_size,
-             batch_unit=dish.batch_unit, cooking_minutes=dish.cooking_minutes)
-        for dish in menu
-    ]))
+    if action == "prices":
+        show_table("Цены меню", pd.DataFrame([
+            {"ID": dish.id, "Блюдо": dish.name,
+             "Цена, ₽": dish.current_price_rub, "Себестоимость порции, ₽": dish.unit_cost_rub}
+            for dish in menu
+        ]))
+    else:
+        show_table("Меню заведения", pd.DataFrame([
+            dict(dish_id=dish.id, dish=dish.name, batch_size=dish.batch_size,
+                 batch_unit=dish.batch_unit, cooking_minutes=dish.cooking_minutes)
+            for dish in menu
+        ]))
     if not menu:
         return
     dish = choose("ID блюда для изменения (Enter — в меню):",
                   {str(item.id): item for item in menu}, default=False)
     if dish:
-        changes = collect_settings((
+        fields = (
             ("batch_size", "Порций в партии:", int, 1),
             ("batch_unit", "Единица партии:", str, None),
             ("cooking_minutes", "Время приготовления в минутах:", int, 0),
-        ))
+        ) if action == "menu" else (
+            ("current_price_rub", "Цена порции в рублях:", menu_money, None),
+            ("unit_cost_rub", "Себестоимость порции в рублях:", menu_money, None),
+        )
+        changes = collect_settings(fields)
         if changes and confirmed():
             repo.update_menu_item_settings(session, dish.id, **changes)
             print("Производственные параметры блюда сохранены.")
+
+
+def menu_money(value):
+    amount = economics.nonnegative(value, "Сумма в рублях")
+    if amount >= 10**10 or amount.as_tuple().exponent < -2:
+        raise ValueError("Укажите сумму до 10 миллиардов с точностью до копеек")
+    return amount
+
+
+def select_dish(session, venues):
+    show_venues(venues)
+    venue = select_venue(venues)
+    menu = [item for item in repo.get_menu(session, venue.id) if item.is_active]
+    if not menu:
+        raise ValueError("В заведении нет активных блюд")
+    for item in menu:
+        print(f"  {item.id} — {item.name}")
+    return choose("ID блюда:", {str(item.id): item for item in menu})
+
+
+def production_options(*, optimize=True):
+    method = choose("Метод: 1 — максимум, 2 — среднее (Enter — максимум):",
+                    {"1": "max", "2": "mean"}, default="max")
+    stock = ask("Страховой запас в порциях (Enter — 0):")
+    options = dict(method=method, safety_stock=economics.nonnegative(stock or "0", "Страховой запас"))
+    if optimize:
+        shortage = ask("Допустимый дефицит от целевого объёма (Enter — 0):")
+        options["allowed_shortage"] = economics.nonnegative(shortage or "0", "Допустимый дефицит")
+    return options
+
+
+def demand_report(session, venues):
+    dish = select_dish(session, venues)
+    day = parse_date(ask("Дата прогноза ГГГГ-ММ-ДД:"))
+    result = production.forecast_dish_demand(session, dish.id, day, **production_options(optimize=False))
+    show_table("Прогноз спроса на блюдо", pd.DataFrame([asdict(result)]), [
+        "dish_name", "historical_days_count", "historical_min", "historical_max",
+        "expected_demand", "target_demand", "sellout_days",
+    ])
+    for warning in result.warnings:
+        print(warning)
+
+
+def optimize_report(session, venues):
+    dish = select_dish(session, venues)
+    day = parse_date(ask("Дата прогноза ГГГГ-ММ-ДД:"))
+    options = production_options()
+    baseline = ask("Базовый объём производства (Enter — по истории):")
+    try:
+        plan = production.optimize_production(
+            session, dish.id, day,
+            baseline_production=economics.nonnegative(baseline, "Базовый объём") if baseline else None,
+            **options,
+        )
+    except production.ProductionError as exc:
+        print(f"Оптимизация недоступна. {exc}. Проверьте настройки блюда в пункте 9.")
+        return
+    show_table("Оптимизация производства", pd.DataFrame([production.production_plan_record(plan)]), [
+        "expected_demand", "target_demand", "batch_size", "batches", "recommended_portions",
+        "planned_expected_shortage", "planned_expected_waste", "planned_writeoff_cost",
+        "financial_result_change",
+    ])
+    show_table("Базовый и рекомендуемый сценарии", pd.DataFrame([
+        {"scenario": "Базовый", **asdict(plan.baseline)},
+        {"scenario": "Рекомендуемый", **asdict(plan.batch_plan.economics)},
+    ]))
+    print(plan.reason)
+
+
+def production_day_report(session, venues):
+    ids = selection(venues)
+    day = parse_date(ask("Дата плана ГГГГ-ММ-ДД:"))
+    plan = production.generate_production_plan(session, day, venue_ids=ids, **production_options())
+    print_production_table("План производства на день", plan)
+
+
+def print_production_table(title, plan):
+    columns = [
+        "date", "venue_name", "dish_name", "expected_demand", "target_demand", "batches",
+        "recommended_portions", "planned_expected_waste", "planned_writeoff_cost",
+        "planned_expected_shortage", "financial_result_change", "reason",
+    ]
+    show_table(title, plan.reindex(columns=columns))
+
+
+def production_backtest_report(session, venues):
+    ids = selection(venues)
+    override = ask("Размер партии для всех блюд в проверке (Enter — размеры из настроек):")
+    batch_sizes = (
+        {dish.id: int(override) for venue_id in ids for dish in repo.get_menu(session, venue_id)}
+        if override else None
+    )
+    result = production.backtest_production(
+        session, venue_ids=ids, batch_sizes=batch_sizes, **production_options(),
+    )
+    print("Обучение — 9–20 ноября 2026. Проверка — 23–27 ноября 2026.")
+    show_table("Итоги проверки производства", result.summary)
+    show_table("Производство по дням", result.daily.reindex(columns=[
+        "date", "venue_name", "dish_name", "actual_sold", "actual_prepared", "actual_waste",
+        "recommended_portions", "modeled_waste", "modeled_shortage", "revenue_change",
+        "production_cost_change", "financial_result_change", "reason",
+    ]))
+
+
+def recommendation_window():
+    return dict(
+        start_time=parse_time(ask("Начало интервала ЧЧ:ММ:")),
+        end_time=parse_time(ask("Конец интервала ЧЧ:ММ:")),
+        interval_minutes=interval_size(),
+        acceptance_rate=economics.acceptance_fraction(
+            ask("Коэффициент согласия от 0 до 1 (Enter — демонстрационные 0.5):") or "0.5"
+        ),
+    )
+
+
+def print_load_table(title, frame):
+    frame = frame.copy()
+    for field in ("forecast_load", "interval_load", "peak_load", "alternative_load"):
+        frame[field] = frame[field].mul(100) if field in frame else None
+    if "alternative_dishes" in frame:
+        frame["alternative_dishes"] = frame.alternative_dishes.map(
+            lambda pairs: ", ".join(
+                f"{pair['source_dish_name']} → {pair['substitute_dish_name']}"
+                f" ({pair['source_price'] if pair['source_price'] is not None else '—'} → "
+                f"{pair['substitute_price'] if pair['substitute_price'] is not None else '—'} ₽)"
+                for pair in pairs
+            ) if isinstance(pairs, tuple) else ""
+        )
+    show_table(title, frame.reindex(columns=[
+        "date", "interval_start", "interval_end", "venue_name", "forecast_load", "peak_load",
+        "interval_load", "severity", "alternative_venue_name", "alternative_load",
+        "alternative_dishes", "reason",
+    ]))
+    if "transfer_potential_transfer" in frame:
+        scenario = frame.loc[frame.transfer_potential_transfer.notna()]
+        print("Условные оценки отдельных рекомендаций по текущим ценам меню и выбранному коэффициенту согласия.")
+        show_table("Условная экономическая оценка", scenario.reindex(columns=[
+            "date", "interval_start", "venue_name", "alternative_venue_name",
+            "priced_pair_source_dish_name", "priced_pair_substitute_dish_name",
+            "transfer_potential_transfer", "transfer_acceptance_rate", "transfer_expected_transfer",
+            "revenue_impact_modeled_substitutions", "revenue_impact_source_revenue_change",
+            "revenue_impact_target_revenue_change", "revenue_impact_combined_revenue_change",
+            "source_waste_impact_waste_change", "source_waste_impact_writeoff_cost_change",
+        ]))
+
+
+def load_recommendation_report(session, venues, campus_id):
+    ids = selection(venues)
+    day = parse_date(ask("Дата прогноза ГГГГ-ММ-ДД:"))
+    options = recommendation_window()
+    rows = recommendations.generate_load_recommendations(session, day, campus_id=campus_id, **options)
+    report = pd.DataFrame([recommendations.recommendation_record(row) for row in rows if row.venue_id in ids])
+    print_load_table("Рекомендации по загруженности", report)
+
+
+def weekly_report(session, campus_id, *, export=False):
+    campus_id = select_campus(campuses(session), campus_id)
+    first = parse_date(ask("Дата начала плана ГГГГ-ММ-ДД:"))
+    last = parse_date(ask("Дата конца плана включительно ГГГГ-ММ-ДД:"))
+    plan = recommendations.generate_weekly_recommendations(
+        session, first, last, campus_id=campus_id, **recommendation_window(), **production_options(),
+    )
+    if export:
+        raw_path = ask("Путь к новому CSV (Enter — foodflow-week.csv):")
+        path = recommendations.export_weekly_recommendations(plan, Path(raw_path or "foodflow-week.csv"))
+        print(f"План экспортирован в {path.resolve()}.")
+    else:
+        print_load_table("Недельные рекомендации по нагрузке", plan.loc[plan.kind == "load"])
+        print_production_table("Недельные рекомендации по производству", plan.loc[plan.kind == "production"])
+
 
 
 def campuses(session):
@@ -409,6 +622,11 @@ def run(engine):
         "1": sales_summary, "2": lambda session, venues: sales_summary(session, venues, separate=True),
         "3": traffic_report, "4": sales_by_dish, "5": production_report, "6": traffic_lag_report,
         "7": substitute_report, "8": forecast_report, "9": settings, "11": backtest_report,
+        "12": demand_report, "13": optimize_report, "14": production_day_report,
+        "15": production_backtest_report,
+        "16": lambda session, venues: load_recommendation_report(session, venues, current),
+        "17": lambda session, venues: weekly_report(session, current),
+        "18": lambda session, venues: weekly_report(session, current, export=True),
     }
     while True:
         print(MENU)
@@ -430,7 +648,7 @@ def run(engine):
         except (EOFError, KeyboardInterrupt):
             print()
             return
-        except (ValueError, LookupError, SQLAlchemyError, OverflowError) as exc:
+        except (ValueError, LookupError, SQLAlchemyError, OverflowError, OSError) as exc:
             print(f"Не удалось выполнить действие. {exc}")
 
 

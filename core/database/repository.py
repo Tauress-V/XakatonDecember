@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.database.models import (
-    Campus, CampusVenue, Category, DishSubstitute, MenuItem, Production,
+    Campus, CampusVenue, Category, DishSubstitute, ImportBatch, MenuItem, Production,
     Receipt, ReceiptItem, University, Venue,
 )
 
@@ -43,6 +43,17 @@ def get_campus_venues(session: Session, campus_id: int) -> list[Venue]:
 
 def get_venue(session: Session, venue_id: int) -> Venue | None:
     return session.get(Venue, venue_id)
+
+
+def get_venues(session: Session, venue_ids: Iterable[int] | None = None) -> list[Venue]:
+    query = select(Venue)
+    if venue_ids is not None:
+        query = query.where(Venue.id.in_([int(venue_id) for venue_id in venue_ids]))
+    return list(session.scalars(query.order_by(Venue.id)))
+
+
+def get_import_batches(session: Session, file_hashes: Iterable[str]) -> list[ImportBatch]:
+    return list(session.scalars(select(ImportBatch).where(ImportBatch.file_hash.in_(list(file_hashes)))))
 
 
 def add_venue(

@@ -1,8 +1,8 @@
 # FoodFlow
 
-FoodFlow — основа аналитической платформы для университетских столовых, кафе и других точек питания. На этом этапе проект создаёт локальную базу, загружает продажи, производство и списания, связывает блюда с заменами и предоставляет методы чтения и настройки данных для следующих этапов.
+FoodFlow — аналитическая платформа для университетских столовых, кафе и других точек питания. Проект загружает продажи, производство и списания в SQLite, анализирует поток по чекам и продажи блюд-заместителей, строит прогноз нагрузки и предоставляет консоль для проверки результатов.
 
-Стек проекта — Python 3.11+, SQLite, SQLAlchemy 2.x, Pandas, Pytest и Git. Интерфейс на Streamlit, графики на Plotly, прогнозы, рекомендации и предзаказы относятся к следующим этапам.
+Стек проекта — Python 3.11+, SQLite, SQLAlchemy 2.x, Pandas, Pytest и Git. Интерфейс на Streamlit, графики на Plotly, рекомендации и предзаказы относятся к следующим этапам.
 
 ## Запуск
 
@@ -12,10 +12,11 @@ FoodFlow — основа аналитической платформы для �
 python -m pip install -r requirements.txt
 python -m scripts.init_db
 python -m scripts.import_dataset
+python -m scripts.cli
 python -m pytest
 ```
 
-По умолчанию база хранится в `data/processed/foodflow.sqlite3`, а исходные файлы читаются из `data/raw/`. Настройки путей и названия демонстрационных объектов заданы в `core/config.py`. Обе команды принимают `--db`, а команда импорта также принимает `--dataset-dir`, `--university`, `--campus` и `--cafeteria`.
+По умолчанию база хранится в `data/processed/foodflow.sqlite3`, а исходные файлы читаются из `data/raw/`. Настройки путей и названия демонстрационных объектов заданы в `core/config.py`. Инициализация, импорт и консоль принимают `--db`. Импорт также принимает `--dataset-dir`, `--university`, `--campus` и `--cafeteria`.
 
 ```bash
 python -m scripts.import_dataset --db data/processed/other.sqlite3 --dataset-dir data/raw
@@ -33,7 +34,11 @@ python -m scripts.import_dataset --db data/processed/other.sqlite3 --dataset-dir
 | `core/database/repository.py` | Запросы и обновление настроек для других модулей |
 | `core/adapters/` | Чтение и проверка CSV столовой, кафе и унифицированного формата |
 | `core/importer.py` | Транзакции импорта, сопоставление сущностей и история загрузок |
-| `scripts/` | Команды инициализации и импорта |
+| `core/analytics.py` | Показатели чеков, продаж, производства и списаний |
+| `core/traffic.py` | Временные ряды, тепловые карты, пики и корреляции со сдвигом |
+| `core/substitutes.py` | Сравнение направленных пар блюд и анализ потока и продаж заменителя |
+| `core/forecast.py` | Прогноз числа чеков и нагрузки, динамика и проверка прогноза |
+| `scripts/` | Команды инициализации, импорта и консоль разработчика |
 | `data/raw/` | Четыре исходных CSV и оригинальный README.txt |
 | `data/processed/` | Локальная база и результаты обработки |
 | `tests/` | Контрольные числа, целостность, повторный импорт и подключение нового заведения |
@@ -103,6 +108,7 @@ python -m scripts.import_dataset --standard-csv data/raw/library_sales.csv --ven
 | `get_campuses(session, university_id)` | Кампусы университета |
 | `get_campus_venues(session, campus_id)` | Заведения кампуса |
 | `get_venue(session, venue_id)` | Заведение или `None` |
+| `get_venues(session, venue_ids=None)` | Список всех или выбранных заведений |
 | `add_venue(session, *, name, venue_type, ownership_type="unknown", campus_ids=())` | Создаёт заведение и связи с кампусами |
 | `get_menu(session, venue_id)` | Позиции меню заведения |
 | `get_receipts(session, *, venue_ids=None, start=None, end=None)` | Чеки с фильтрами по заведениям и времени покупки |
@@ -112,6 +118,7 @@ python -m scripts.import_dataset --standard-csv data/raw/library_sales.csv --ven
 | `update_venue_settings(session, venue_id, **changes)` | Обновляет название, тип, собственность, адрес, пропускную способность, часы работы и флаги заведения |
 | `update_menu_item_settings(session, dish_id, **changes)` | Обновляет `batch_size`, `batch_unit`, `cooking_minutes`, `unit_cost_rub` и `current_price_rub` |
 | `get_sales_dataframe(session, *, venue_ids=None, start=None, end=None)` | Объединённая таблица продаж в Pandas |
+| `get_import_batches(session, file_hashes)` | Метаданные импортов с заданными SHA-256 |
 
 Временной интервал полуоткрытый, `start <= время < end`. Для продаж передавайте местные `datetime` без часового пояса, для производства — значения `date`. Значение `None` оставляет соответствующий фильтр открытым. Пустой список `venue_ids` возвращает пустую выборку.
 
@@ -129,3 +136,114 @@ venue_id, venue_name, receipt_id, datetime, dish_id, dish, category, quantity, u
 - Названия университета и кампуса демонстрационные. Местное время покупок сохраняется без преобразования часового пояса. Время обслуживания столовой — приблизительная оценка, а для кафе оно отсутствует.
 - Начальная цена справочника берётся из последней по времени продажи в исходном файле. При совпадении времени используется последняя строка файла. Это историческая цена, актуальность которой требуется подтвердить отдельно. Себестоимость справочника для столовой берётся из последней записи производства. При дальнейшем импорте уже заданные цены и себестоимость справочника сохраняются.
 - Категории — внутренняя классификация известных блюд. Неизвестные категории, пропускная способность, часы работы, параметры приготовления и размеры партий остаются `NULL`. Для кафе сведения о производстве и себестоимости отсутствуют.
+
+## Консоль разработчика
+
+Из корня проекта запустите `python -m scripts.cli`. Для отдельной базы укажите `python -m scripts.cli --db data/processed/other.sqlite3`. Консоль открывает готовую базу и предлагает выбрать кампус и заведение. Пустое поле выбора заведения означает все заведения кампуса, пустая граница периода оставляет её открытой. Конечная дата в форме истории включается целиком. Введите `:назад` в любой форме для возврата в главное меню. База записывает изменения настроек после ввода `да` в форме подтверждения.
+
+Для прогноза относительной нагрузки задайте положительную пропускную способность через пункт 9. Часы работы можно сохранить в той же форме. Неустановленные часы выводятся как неподтверждённые. В таблицах знак «—» обозначает отсутствующее или неопределённое значение.
+
+## Аналитические функции
+
+Модули принимают открытую `Session` и возвращают данные, пригодные для вывода в любом интерфейсе. `venue_ids=None` выбирает все зарегистрированные заведения. Для продаж, чеков, потока и замен диапазон задаётся местными `datetime` без часового пояса. Начало включается, конец исключается. Для производства границы задаются календарными `date`. `weekday` принимает числа от 0 до 6, начиная с понедельника.
+
+| Функция | Параметры и результат |
+|---|---|
+| `analytics.calculate_metrics(session, *, venue_ids=None, start=None, end=None)` | `SalesMetrics` с итогами по чекам, товарам, выручке и обслуживанию |
+| `analytics.venue_statistics(session, *, venue_ids=None, start=None, end=None)` | Те же показатели по заведениям в DataFrame |
+| `analytics.dish_sales(session, *, venue_ids=None, start=None, end=None, sort_by="units_sold")` | DataFrame по блюдам с сортировкой по `units_sold` или `revenue` |
+| `analytics.production_statistics(session, *, venue_ids=None, start=None, end=None, group_by="venue")` | DataFrame с группировкой `venue`, `dish`, `date` или `weekday` и флагом `has_data` |
+| `traffic.traffic_series(session, *, venue_ids=None, start=None, end=None, interval_minutes=15, observed_dates=None)` | DataFrame с границами интервалов и числом чеков |
+| `traffic.traffic_heatmap(session, *, venue_ids=None, start=None, end=None, interval_minutes=15, observed_dates=None)` | DataFrame со средними по дням недели и времени суток и числом наблюдаемых дней |
+| `traffic.find_peak_intervals(session, *, venue_ids=None, start=None, end=None, interval_minutes=15, weekday=None, day=None, observed_dates=None)` | Список `PeakInterval`. `day` даёт максимум за дату, `weekday` — максимум по среднему профилю, без них берётся максимальный фактический интервал |
+| `traffic.analyze_traffic_lag(session, source_venue_id, target_venue_id, *, start=None, end=None, interval_minutes=15, max_lag_minutes=60, observed_dates=None)` | `TrafficLag` с таблицей коэффициентов и размеров выборок, обнаруженным лагом, пиками и разницей времени пиков |
+| `substitutes.analyze_substitutes(session, *, venue_ids=None, start=None, end=None, interval_minutes=15, lag_minutes=None, sort_by="correlation", observed_dates=None)` | DataFrame направленных пар, в котором оба заведения входят в выборку. Сортировка по `correlation`, `lag_correlation` или `units_sold` |
+| `forecast.forecast_load(session, venue_id, forecast_date, start_time, end_time, *, observed_dates=None)` | `LoadForecast` или `ForecastError` с указанием заведения и причины |
+| `forecast.compare_load(session, forecast_date, start_time, end_time, *, venue_ids=None, observed_dates=None)` | `ForecastComparison` со списком прогнозов по возрастанию нагрузки и словарём ошибок по ID |
+| `forecast.forecast_series(session, forecast_date, start_time, end_time, *, venue_ids=None, interval_minutes=15, observed_dates=None)` | `ForecastComparison` с прогнозами по коротким интервалам от точного времени начала |
+| `forecast.backtest_forecast(session, *, venue_ids=None, train_start=date(2026, 11, 9), train_end=date(2026, 11, 21), test_start=date(2026, 11, 23), test_end=date(2026, 11, 28), start_time=None, end_time=None, observed_dates=None)` | `BacktestResult` с DataFrame `daily` и `mae`. Даты окончания периодов исключаются. Без границ времени проверяются целые сутки |
+
+### Чеки, деньги и списания
+
+Чек считается один раз по внутреннему идентификатору. Среднее время обслуживания считается по чекам с известной длительностью, количество таких чеков возвращается отдельно. Число чеков служит приближённым показателем покупательского потока.
+
+- Выручка равна сумме `quantity × unit_price_rub` по историческим ценам. Средний чек равен выручке, делённой на число чеков.
+- Средневзвешенная цена блюда равна выручке блюда, делённой на число проданных единиц. Денежные результаты сохраняются в `Decimal`. Консоль округляет их для показа.
+- Доля списаний равна `sum(written_off_portions) / sum(prepared_portions)`. Она не определена при нулевом объёме приготовления. В консоли доля выводится в процентах.
+- Себестоимость приготовления и списаний — суммы произведений исторической себестоимости порции на приготовленные и списанные порции соответственно. Если записей нет, `has_data=False` и показатели отсутствуют.
+
+### Покрытие, пики и корреляции
+
+Для учебных продаж используются 15 рабочих дней с 9 по 27 ноября 2026 года. Привязка к заведению определяется по SHA-256 исходного CSV и области его импорта. Для остальных источников по умолчанию датой наблюдения считается дата с зарегистрированным чеком. Это приближение предполагает покрытие целых суток на таких датах. Чтобы передать точные даты, укажите `observed_dates={venue_id: {date(...), ...}}`. Для указанного заведения этот набор заменяет автоматическое определение. Пустой набор означает отсутствие наблюдений.
+
+Историческая сетка привязана к полуночи. Поддерживаются интервалы 5, 10, 15, 30 и 60 минут. Граничные интервалы исторического ряда обрезаются по выбранному периоду. В тепловые карты и корреляции входят только полные интервалы, что сохраняет сравнимость длительностей. На известных датах пустые интервалы имеют нулевое число чеков. На неизвестных датах интервалы отсутствуют.
+
+Перелив оценивается корреляцией Пирсона между потоком исходного заведения в момент `t` и потоком целевого в `t + lag`. Пары формируются внутри одних суток и только по общим наблюдениям. Для постоянных рядов или менее трёх пар коэффициент отсутствует. Положительный лаг выделяется, если смещение с максимальной положительной корреляцией ненулевое. При равных коэффициентах выбирается меньшее смещение. Разница пиков — время максимума усреднённого профиля целевого заведения минус время максимума усреднённого профиля исходного, по общим датам. Она рассчитывается отдельно от лага.
+
+Заместители берутся из `dish_substitutes`. Для них сравниваются чеки исходного заведения и порции конкретного альтернативного блюда. Разница цены считается как цена заменителя минус исходная цена. `lag_minutes=None` использует найденный лаг пары заведений. Явный лаг должен быть кратен интервалу. Низкая интенсивность включает значения до первого квартиля, высокая — от третьего квартиля. Если границы совпали, высокая группа включает только значения строго выше границы, поэтому выборки не пересекаются. Для обеих групп возвращаются средние продажи и число пар интервалов.
+
+Корреляция и лаг описывают совместную динамику. По ним нельзя установить, переходили ли конкретные покупатели в другое заведение или заменяли ли они одно блюдо другим. Большое число общих интервалов без продаж и общий дневной ритм могут усиливать корреляцию.
+
+### Прогноз нагрузки и проверка
+
+Прогноз использует среднее число уникальных чеков по всем наблюдаемым датам того же дня недели, строго раньше целевой даты. Местное время начала и конца применяется с исходной точностью. Отсутствие исторических дней возвращается как ошибка. В динамике последний неполный интервал получает вместимость по своей реальной длительности.
+
+- Вместимость равна `capacity_per_hour × duration_minutes / 60`.
+- Нагрузка равна `expected_receipts / interval_capacity`. Пороги включительно составляют 50%, 75% и 100%. После 100% выводится статус перегрузки.
+- Свободный резерв равен `max(0, interval_capacity − expected_receipts)`, перегрузка — `max(0, expected_receipts − interval_capacity)`.
+
+Сравнение показывает только вычисленные прогнозы и отдельно возвращает ошибки по остальным заведениям. Проверяются известные границы часов работы, включая расписание с закрытием после полуночи. Прогнозируемый интервал задаётся в рамках одной календарной даты. Статус неподтверждённых часов означает, что доступность заведения нужно уточнить. Пропускная способность задаётся в заказах в час. Нагрузка является исторической оценкой на основе чеков и не измеряет очередь или занятость столиков.
+
+Проверка по умолчанию строит профиль на 9–20 ноября и сравнивает его с фактом 23–27 ноября. Данные контрольной недели исключены из обучения. Каждый факт и прогноз относятся к одному и тому же временному интервалу. MAE — среднее значение `abs(actual_receipts − expected_receipts)` по дням с прогнозом. Результат содержит число наблюдаемых и оценённых дней. Пропускная способность для проверки точности не нужна.
+
+### Примеры вызовов из будущего интерфейса
+
+В примере `st` и значения из полей формы предоставляет будущий Streamlit-интерфейс.
+
+```python
+from dataclasses import asdict
+from datetime import date, datetime, time
+
+from sqlalchemy.orm import Session
+
+from core import analytics, forecast, substitutes, traffic
+from core.database.connection import make_engine
+
+history = dict(start=datetime(2026, 11, 9), end=datetime(2026, 11, 28))
+filters = dict(venue_ids=selected_venue_ids, **history)
+day = date(2026, 12, 4)
+start, end = time(12, 40), time(13, 20)
+
+with Session(make_engine()) as session:
+    st.write(asdict(analytics.calculate_metrics(session, **filters)))
+    st.dataframe(analytics.venue_statistics(session, **filters))
+    st.dataframe(analytics.dish_sales(session, **filters, sort_by="revenue"))
+    st.dataframe(analytics.production_statistics(
+        session, venue_ids=selected_venue_ids, start=date(2026, 11, 9),
+        end=date(2026, 11, 28), group_by="weekday",
+    ))
+
+    st.dataframe(traffic.traffic_series(session, **filters))
+    heat = traffic.traffic_heatmap(session, **filters)
+    st.dataframe(heat.loc[heat.venue_id == source_id].pivot(
+        index="weekday", columns="interval_start_time", values="mean_receipt_count",
+    ))
+    st.write([asdict(row) for row in traffic.find_peak_intervals(session, **filters)])
+    lag = traffic.analyze_traffic_lag(session, source_id, target_id, **history)
+    st.dataframe(lag.correlations)
+    st.dataframe(substitutes.analyze_substitutes(session, **filters, lag_minutes=15))
+
+    try:
+        st.write(asdict(forecast.forecast_load(session, source_id, day, start, end)))
+    except forecast.ForecastError as error:
+        st.warning(str(error))
+    comparison = forecast.compare_load(session, day, start, end, venue_ids=selected_venue_ids)
+    st.dataframe([asdict(row) for row in comparison.forecasts])
+    for message in comparison.errors.values():
+        st.warning(message)
+    dynamics = forecast.forecast_series(session, day, start, end, venue_ids=selected_venue_ids)
+    st.dataframe([asdict(row) for row in dynamics.forecasts])
+    backtest = forecast.backtest_forecast(session, venue_ids=selected_venue_ids)
+    st.dataframe(backtest.daily)
+    st.dataframe(backtest.mae)
+```

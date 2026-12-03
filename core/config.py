@@ -1,9 +1,20 @@
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATASET_DIR = ROOT_DIR / "data" / "raw"
 DATABASE_PATH = ROOT_DIR / "data" / "processed" / "foodflow.sqlite3"
+
+# Coverage applies only to venues that received these exact files.
+DEMO_SALES_HASHES = {
+    "6303160277aafc6750b9d2448e77fd3890c6e312aeed013170180ef15c0bdbba": "cafeteria_sales",
+    "e178f499fc07df0e1adc6cda632610586750d604eab7d7ea514bec5ed4c43f08": "cafe_sales",
+}
+DEMO_OBSERVATION_DATES = frozenset(
+    day for offset in range(19)
+    if (day := date(2026, 11, 9) + timedelta(days=offset)).weekday() < 5
+)
 
 
 @dataclass(frozen=True, slots=True)

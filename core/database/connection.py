@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from core.config import CATEGORIES, DATABASE_PATH, DEMO_SALES_HASHES, PREORDER_VENUE_TYPES
 from core.database.models import Base, Category, DataSource, MenuItem, Receipt, ReceiptItem, Venue
 
+DATABASE_SCHEMA_VERSION = 2
+
 
 def make_engine(database: str | Path = DATABASE_PATH) -> Engine:
     if database != ":memory:":
@@ -36,14 +38,16 @@ def initialize_database(engine: Engine) -> None:
             )
         if "is_archived" not in columns:
             connection.exec_driver_sql("ALTER TABLE venues ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT 0")
-        if connection.exec_driver_sql("PRAGMA user_version").scalar_one() == 0:
+        version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
+        if version == 0:
             # Upgrade demo data once so later changes in the venue settings are retained.
             demo_venues = select(DataSource.venue_id).where(DataSource.name.in_(DEMO_SALES_HASHES.values()))
             connection.execute(
                 update(Venue).where(Venue.id.in_(demo_venues), Venue.type.in_(PREORDER_VENUE_TYPES))
                 .values(supports_preorders=True)
             )
-            connection.exec_driver_sql("PRAGMA user_version = 1")
+        if version < DATABASE_SCHEMA_VERSION:
+            connection.exec_driver_sql(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
         connection.execute(
             insert(Category).on_conflict_do_nothing(index_elements=[Category.name]),
             [{"name": name} for name in CATEGORIES],

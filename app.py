@@ -7,14 +7,16 @@ from sqlalchemy.orm import Session
 
 from core.config import DATASET_DIR, DATABASE_PATH, ROOT_DIR
 from core.database import repository as repo
-from core.database.connection import initialize_database, make_engine
+from core.database.connection import DATABASE_SCHEMA_VERSION, initialize_database, make_engine
 from core.importer import import_demo
 from scripts.setup_demo import configure_demo
-from views import operator, platform, student
+from views import operator, student
+from views.platform import render as render_platform
 
 
 @st.cache_resource
-def database(path):
+def database(path, schema_version):
+    # Include the schema version in the cache key so deployments rerun migrations.
     engine = make_engine(path)
     initialize_database(engine)
     with Session(engine) as session:
@@ -38,7 +40,7 @@ def main():
     try:
         path = Path(os.getenv("FOODFLOW_DB", str(DATABASE_PATH))).expanduser()
         with st.spinner("Подключаем SQLite и загружаем данные…"):
-            engine = database(ROOT_DIR / path)
+            engine = database(ROOT_DIR / path, DATABASE_SCHEMA_VERSION)
         with Session(engine) as session:
             campuses = {
                 campus.id: f"{campus.name} · {university.name}"
@@ -55,7 +57,7 @@ def main():
             elif role == "Администратор точки питания":
                 operator.render(engine, session, campus_id, venues)
             else:
-                platform.render(engine, session, campus_id, campuses, venues)
+                render_platform(engine, session, campus_id, campuses, venues)
     except (LookupError, ValueError) as error:
         st.error(str(error))
     except SQLAlchemyError:

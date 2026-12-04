@@ -1,4 +1,4 @@
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -6,10 +6,14 @@ from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from core import orders
 from core.config import CATEGORIES, DATASET_DIR
 from core.database import repository as repo
 from core.database.connection import initialize_database, verify_integrity
-from core.database.models import Campus, Category, Receipt, ReceiptItem, University
+from core.database.models import (
+    Campus, CampusVenue, Category, IssuedRecommendation, LunchRecommendation, OrderStatus, Receipt, ReceiptItem,
+    University,
+)
 from core.importer import import_demo
 
 
@@ -50,6 +54,67 @@ def test_demo_preorder_migration_runs_once_and_keeps_other_venue_settings(demo_e
         assert {venue.id for venue in repo.get_venues(session) if not venue.supports_preorders} == {
             custom_id, cafeteria_id,
         }
+
+
+def test_archive_migration_keeps_existing_venues_visible(demo_engine):
+    with Session(demo_engine) as session:
+        venue_ids = [venue.id for venue in repo.get_venues(session)]
+    with demo_engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE venues DROP COLUMN is_archived")
+    initialize_database(demo_engine)
+    with Session(demo_engine) as session:
+        assert [venue.id for venue in repo.get_venues(session)] == venue_ids
+
+
+def test_archive_venue_preserves_history_and_releases_live_recommendations(demo_engine, monkeypatch):
+    slot = datetime(2026, 12, 4, 12)
+    now = slot + timedelta(minutes=5)
+    monkeypatch.setattr(repo, "campus_now", lambda: now)
+    monkeypatch.setattr(orders, "_local_now", lambda: now)
+    with Session(demo_engine) as session, session.begin():
+        university, = repo.get_universities(session)
+        campus, = repo.get_campuses(session, university.id)
+        other = Campus(university_id=university.id, name="Другой кампус")
+        session.add(other)
+        session.flush()
+        venue = next(venue for venue in repo.get_campus_venues(session, campus.id) if venue.type == "cafeteria")
+        session.add(CampusVenue(campus_id=other.id, venue_id=venue.id))
+        dish = next(dish for dish in repo.get_menu(session, venue.id) if dish.current_price_rub is not None)
+        order_params = dict(venue_id=venue.id, dish_id=dish.id, customer_name="Студент", quantity=1,
+                            pickup_date=now.date(), pickup_time=time(13))
+        order = orders.create_order(session, **order_params)
+        with pytest.raises(ValueError, match="незакрытые предзаказы"):
+            repo.archive_venue(session, venue.id)
+        orders.confirm_order(session, order.id)
+        with pytest.raises(ValueError, match="незакрытые предзаказы"):
+            repo.archive_venue(session, venue.id)
+        orders.complete_order(session, order.id)
+
+        previous = slot - timedelta(minutes=15)
+        for offered_slot in (previous, slot):
+            session.add(IssuedRecommendation(
+                visitor_id="test", campus_id=campus.id, slot=offered_slot, venue_id=venue.id, created_at=previous,
+            ))
+            session.add(LunchRecommendation(session_token="test", slot=offered_slot, venue_id=venue.id))
+        venue_id, campus_id, other_id, order_id = venue.id, campus.id, other.id, order.id
+
+    with Session(demo_engine) as session, session.begin():
+        repo.archive_venue(session, venue_id)
+
+    with Session(demo_engine) as session, session.begin():
+        assert venue_id not in [venue.id for venue in repo.get_campus_venues(session, campus_id)]
+        assert repo.get_campus_venues(session, other_id) == []
+        assert repo.get_venues(session, [venue_id]) == []
+        assert not repo.get_venue(session, venue_id).is_active
+        assert repo.get_sales_dataframe(session, venue_ids=[venue_id]).shape[0] > 0
+        assert orders.get_order(session, order_id).status == OrderStatus.COMPLETED
+        for model in (IssuedRecommendation, LunchRecommendation):
+            assert list(session.scalars(select(model.slot).where(model.venue_id == venue_id))) == [previous]
+        with pytest.raises(LookupError, match="уже удалено"):
+            repo.archive_venue(session, venue_id)
+        with pytest.raises(orders.OrderError, match="неактивно"):
+            orders.create_order(session, **order_params)
+        verify_integrity(session)
 
 
 def test_repository_queries_and_updates(engine):

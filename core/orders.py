@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from core.config import campus_now
 from core.database import repository as repo
+from core.database.connection import lock_for_write
 from core.database.models import Order, OrderStatus, Venue
 
 MAX_QUANTITY = 2**63 - 1
@@ -51,8 +52,9 @@ def create_order(
     session: Session, *, venue_id: int, dish_id: int, customer_name: str, quantity: int,
     pickup_date: date, pickup_time: time | None = None,
 ) -> Order:
-    venue = repo.get_venue(session, venue_id)
-    if venue is None or not venue.is_active:
+    lock_for_write(session)
+    venue = session.get(Venue, venue_id, populate_existing=True)
+    if venue is None or venue.is_archived or not venue.is_active:
         raise OrderError("Заведение не найдено или неактивно")
     if not venue.supports_preorders:
         raise OrderError("Заведение не принимает предзаказы")

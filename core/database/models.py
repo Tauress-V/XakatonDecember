@@ -52,6 +52,7 @@ class Venue(Base):
     supports_preorders: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     recommendations_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class CampusVenue(Base):

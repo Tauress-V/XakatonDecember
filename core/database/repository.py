@@ -3,13 +3,14 @@ from datetime import date, datetime
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from core.config import PREORDER_VENUE_TYPES
+from core.config import PREORDER_VENUE_TYPES, campus_now
+from core.database.connection import lock_for_write
 from core.database.models import (
-    Campus, CampusVenue, Category, DishSubstitute, ImportBatch, MenuItem, Production,
-    Receipt, ReceiptItem, University, Venue,
+    Campus, CampusVenue, Category, DishSubstitute, ImportBatch, IssuedRecommendation, LunchRecommendation,
+    MenuItem, Order, OrderStatus, Production, Receipt, ReceiptItem, University, Venue,
 )
 
 VENUE_SETTINGS = {
@@ -37,7 +38,7 @@ def get_campuses(session: Session, university_id: int) -> list[Campus]:
 
 def get_campus_venues(session: Session, campus_id: int) -> list[Venue]:
     return list(session.scalars(
-        select(Venue).join(CampusVenue).where(CampusVenue.campus_id == campus_id)
+        select(Venue).join(CampusVenue).where(CampusVenue.campus_id == campus_id, Venue.is_archived.is_(False))
         .order_by(Venue.name, Venue.id)
     ))
 
@@ -47,7 +48,7 @@ def get_venue(session: Session, venue_id: int) -> Venue | None:
 
 
 def get_venues(session: Session, venue_ids: Iterable[int] | None = None) -> list[Venue]:
-    query = select(Venue)
+    query = select(Venue).where(Venue.is_archived.is_(False))
     if venue_ids is not None:
         query = query.where(Venue.id.in_([int(venue_id) for venue_id in venue_ids]))
     return list(session.scalars(query.order_by(Venue.id)))
@@ -75,6 +76,26 @@ def add_venue(
     )
     session.flush()
     return venue
+
+
+def archive_venue(session: Session, venue_id: int) -> None:
+    lock_for_write(session)
+    venue = session.get(Venue, venue_id, populate_existing=True)
+    if venue is None or venue.is_archived:
+        raise LookupError("Заведение уже удалено или не найдено.")
+    open_order = session.scalar(select(Order.id).where(
+        Order.venue_id == venue_id, Order.status.in_((OrderStatus.PENDING, OrderStatus.CONFIRMED)),
+    ).limit(1))
+    if open_order is not None:
+        raise ValueError("Сначала выдайте или отмените все незакрытые предзаказы этого заведения.")
+    venue.is_archived = True
+    venue.is_active = False
+    # Clear offers for visits whose 15-minute interval has not ended.
+    now = campus_now()
+    current_slot = now.replace(minute=(now.minute // 15) * 15, second=0, microsecond=0)
+    for model in (IssuedRecommendation, LunchRecommendation):
+        session.execute(delete(model).where(model.venue_id == venue_id, model.slot >= current_slot))
+    session.flush()
 
 
 def get_menu(session: Session, venue_id: int) -> list[MenuItem]:

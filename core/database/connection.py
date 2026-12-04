@@ -34,6 +34,8 @@ def initialize_database(engine: Engine) -> None:
             connection.exec_driver_sql(
                 "ALTER TABLE venues ADD COLUMN recommendations_paused BOOLEAN NOT NULL DEFAULT 0"
             )
+        if "is_archived" not in columns:
+            connection.exec_driver_sql("ALTER TABLE venues ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT 0")
         if connection.exec_driver_sql("PRAGMA user_version").scalar_one() == 0:
             # Upgrade demo data once so later changes in the venue settings are retained.
             demo_venues = select(DataSource.venue_id).where(DataSource.name.in_(DEMO_SALES_HASHES.values()))
@@ -46,6 +48,13 @@ def initialize_database(engine: Engine) -> None:
             insert(Category).on_conflict_do_nothing(index_elements=[Category.name]),
             [{"name": name} for name in CATEGORIES],
         )
+
+
+def lock_for_write(session: Session) -> None:
+    """Заблокировать другие записи до завершения транзакции с проверкой перед записью."""
+    connection = session.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 def verify_integrity(session: Session) -> None:

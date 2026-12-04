@@ -332,7 +332,8 @@ def import_demo(
 def import_standard(engine: Engine, path: Path, venue_id: int) -> ImportResult:
     info, lines = standard_csv.read_sales(path)
     with import_transaction(engine) as session:
-        if session.get(Venue, venue_id) is None:
+        venue = session.get(Venue, venue_id)
+        if venue is None or venue.is_archived:
             raise ValueError(f"Заведение с id={venue_id} не зарегистрировано")
         result = import_sales(session, info, {venue_id: lines}, "standard_sales", {})
     return result

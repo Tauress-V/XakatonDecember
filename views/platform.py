@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from core import balancing
@@ -24,6 +25,8 @@ SOURCE_NAMES = {
 def render(engine, session, campus_id, campuses, venues):
     st.title("Администратор платформы")
     if notice := st.session_state.pop("foodflow_import_notice", None):
+        st.success(notice)
+    if notice := st.session_state.pop("foodflow_venue_removed", None):
         st.success(notice)
     st.subheader("Университеты и кампусы")
     table(pd.DataFrame([
@@ -46,6 +49,16 @@ def render(engine, session, campus_id, campuses, venues):
                 with Session(engine) as write, write.begin():
                     repo.add_venue(write, name=name, venue_type=kind, campus_ids=selected or [campus_id])
                 st.rerun()
+    if venues:
+        with st.expander("Удалить заведение"):
+            choices = {venue.id: venue for venue in venues}
+            venue_id = st.selectbox(
+                "Заведение для удаления", choices, index=None,
+                format_func=lambda key: f"{choices[key].name} · №{key}",
+                key=f"remove_venue_{campus_id}", placeholder="Выберите заведение",
+            )
+            if st.button("Удалить заведение", disabled=venue_id is None, icon=":material/delete:"):
+                confirm_venue_removal(engine, venue_id, choices[venue_id].name)
     with st.expander("Связать существующее заведение с кампусами"):
         all_venues = {venue.id: venue.name for venue in repo.get_venues(session)}
         if all_venues:
@@ -79,6 +92,29 @@ def render(engine, session, campus_id, campuses, venues):
     if venue_names:
         with st.expander("Импорт продаж из CSV"):
             upload_sales(engine, venue_names)
+
+
+@st.dialog("Удалить заведение?")
+def confirm_venue_removal(engine, venue_id, venue_name):
+    st.text(venue_name)
+    st.warning("Заведение исчезнет из всех кампусов и перестанет участвовать в рекомендациях. "
+               "История продаж и предзаказов сохранится.")
+    with st.container(horizontal=True):
+        cancel = st.button("Отмена")
+        confirm = st.button("Подтвердить удаление", type="primary")
+    if cancel:
+        st.rerun()
+    if confirm:
+        try:
+            with Session(engine) as write, write.begin():
+                repo.archive_venue(write, venue_id)
+        except (LookupError, ValueError) as error:
+            st.error(str(error))
+        except SQLAlchemyError:
+            st.error("Не удалось удалить заведение. Повторите попытку.")
+        else:
+            st.session_state["foodflow_venue_removed"] = f"Заведение «{venue_name}» удалено из всех кампусов."
+            st.rerun()
 
 
 def upload_sales(engine, venue_names):

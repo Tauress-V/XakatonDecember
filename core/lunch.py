@@ -1,12 +1,17 @@
 import re
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from core.database.models import Category, MenuItem
+from core import balancing, forecast, traffic
+from core.database.models import Category, MenuItem, Venue
+
+VISIT_INTERVAL = timedelta(minutes=balancing.INTERVAL_MINUTES)
 
 PREFERENCES = {
     "any": "Без разницы",
@@ -28,6 +33,28 @@ class LunchOffer:
     item_ids: tuple[int, ...]
     name: str
     price: Decimal
+
+
+def visit_slots(now: datetime, venues: Collection[Venue]) -> dict[datetime, set[int]]:
+    slot = traffic.bucket_start(now, balancing.INTERVAL_MINUTES)
+    if slot < now:
+        slot += VISIT_INTERVAL
+    slots = {}
+    while slot.date() == now.date():
+        end = slot + VISIT_INTERVAL
+        available = set()
+        for venue in venues:
+            try:
+                forecast.venue_availability(
+                    venue, slot.time(), end.time(), ends_at_midnight=end.date() != slot.date(),
+                )
+            except forecast.ForecastError:
+                continue
+            available.add(venue.id)
+        if available:
+            slots[slot] = available
+        slot = end
+    return slots
 
 
 def menu_offers(

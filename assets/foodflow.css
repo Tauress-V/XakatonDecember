@@ -286,11 +286,6 @@
         width: 100% !important;
     }
 
-    .st-key-student_timing [data-testid="stColumn"] {
-        flex: 1 1 calc(50% - 0.35rem) !important;
-        width: calc(50% - 0.35rem) !important;
-    }
-
     [data-testid="stMainBlockContainer"] button,
     [data-testid="stMainBlockContainer"] [role="combobox"],
     [data-testid="stExpander"] summary {

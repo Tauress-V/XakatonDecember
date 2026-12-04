@@ -88,16 +88,18 @@ def test_demo_import_counts_finances_and_repeat(engine):
     assert repeated_sales.equals(sales)
 
 
-def test_demo_cafeteria_accepts_preorders_and_reimport_keeps_settings(demo_engine):
+def test_demo_venues_accept_preorders_and_reimport_keeps_settings(demo_engine):
     with Session(demo_engine) as session, session.begin():
         venues = {venue.name: venue for venue in repo.get_venues(session)}
-        assert {name for name, venue in venues.items() if venue.supports_preorders} == {"Университетская столовая"}
-        cafeteria = venues["Университетская столовая"]
-        repo.update_venue_settings(session, cafeteria.id, supports_preorders=False)
+        assert all(venue.supports_preorders for venue in venues.values())
+        coffee_shop = venues["Кофейня в корпусе Б"]
+        repo.update_venue_settings(session, coffee_shop.id, supports_preorders=False)
 
     import_demo(demo_engine, DATASET_DIR)
     with Session(demo_engine) as session:
-        assert all(not venue.supports_preorders for venue in repo.get_venues(session))
+        assert [venue.name for venue in repo.get_venues(session) if not venue.supports_preorders] == [
+            "Кофейня в корпусе Б",
+        ]
 
 
 def test_standard_import_preserves_duplicates_and_scopes_ids(engine, tmp_path):

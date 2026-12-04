@@ -1,10 +1,17 @@
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATASET_DIR = ROOT_DIR / "data" / "raw"
 DATABASE_PATH = ROOT_DIR / "data" / "processed" / "foodflow.sqlite3"
+CAMPUS_TIMEZONE = ZoneInfo("Europe/Saratov")
+PREORDER_VENUE_TYPES = frozenset({"cafeteria", "cafe"})
+
+
+def campus_now() -> datetime:
+    return datetime.now(CAMPUS_TIMEZONE).replace(tzinfo=None)
 
 # Coverage applies only to venues that received these exact files.
 DEMO_SALES_HASHES = {

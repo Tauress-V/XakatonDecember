@@ -6,8 +6,26 @@ from sqlalchemy.orm import Session
 
 from core import forecast
 from core.database import repository as repo
-from core.database.models import Campus
-from core.lunch import menu_offers
+from core.database.models import Campus, Venue
+from core.lunch import menu_offers, visit_slots
+
+
+def test_visit_slots_start_after_now_and_use_each_venues_hours():
+    first = Venue(id=1, name="Столовая", is_active=True, opening_time=time(10), closing_time=time(11))
+    second = Venue(id=2, name="Кофейня", is_active=True, opening_time=time(10, 45), closing_time=time(11, 15))
+    now = datetime(2026, 12, 4, 10, 39)
+    assert visit_slots(now, [first, second]) == {
+        datetime(2026, 12, 4, 10, 45): {1, 2},
+        datetime(2026, 12, 4, 11, 0): {2},
+    }
+    assert visit_slots(datetime(2026, 12, 4, 11, 1), [first, second]) == {}
+
+
+def test_visit_slots_can_end_at_midnight_but_never_continue_into_tomorrow():
+    venue = Venue(id=1, name="Ночное кафе", is_active=True, opening_time=time(22), closing_time=time(3))
+    last_slot = datetime(2026, 12, 4, 23, 45)
+    assert visit_slots(last_slot, [venue]) == {last_slot: {1}}
+    assert visit_slots(datetime(2026, 12, 4, 23, 46), [venue]) == {}
 
 
 def test_demo_menu_preferences_and_budget(demo_engine):

@@ -6,6 +6,7 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from core.config import PREORDER_VENUE_TYPES
 from core.database.models import (
     Campus, CampusVenue, Category, DishSubstitute, ImportBatch, MenuItem, Production,
     Receipt, ReceiptItem, University, Venue,
@@ -63,7 +64,10 @@ def add_venue(
     name = name.strip()
     if not name:
         raise ValueError("Требуется название заведения")
-    venue = Venue(name=name, type=venue_type, ownership_type=ownership_type)
+    venue = Venue(
+        name=name, type=venue_type, ownership_type=ownership_type,
+        supports_preorders=venue_type in PREORDER_VENUE_TYPES,
+    )
     session.add(venue)
     session.flush()
     session.add_all(

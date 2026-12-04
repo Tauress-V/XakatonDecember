@@ -78,7 +78,8 @@ def _count(stamps: list[time], start: time, end: time | None) -> int:
     return upper - bisect_left(stamps, start)
 
 
-def _availability(venue: Venue, start: time, end: time, *, ends_at_midnight: bool = False) -> str:
+def venue_availability(venue: Venue, start: time, end: time, *, ends_at_midnight: bool = False) -> str:
+    """Return confirmed or unknown for an available interval, otherwise raise ForecastError."""
     opening, closing = venue.opening_time, venue.closing_time
     if not venue.is_active:
         raise ForecastError(f"{venue.name} (ID {venue.id}): заведение неактивно")
@@ -129,7 +130,7 @@ def _forecast_windows(
                 availability_error = None
                 for start, end in windows:
                     try:
-                        hours = _availability(venue, start, end)
+                        hours = venue_availability(venue, start, end)
                     except ForecastError as exc:
                         availability_error = exc
                     else:
@@ -137,7 +138,7 @@ def _forecast_windows(
                 if not available_windows and availability_error is not None:
                     raise availability_error
             else:
-                hours = _availability(venue, windows[0][0], windows[-1][1], ends_at_midnight=ends_at_midnight)
+                hours = venue_availability(venue, windows[0][0], windows[-1][1], ends_at_midnight=ends_at_midnight)
                 available_windows = [(start, end, hours) for start, end in windows]
             capacity = venue.capacity_per_hour
             if capacity is None or capacity <= 0:

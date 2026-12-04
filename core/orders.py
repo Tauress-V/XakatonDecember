@@ -6,6 +6,7 @@ from decimal import Decimal
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from core.config import campus_now
 from core.database import repository as repo
 from core.database.models import Order, OrderStatus, Venue
 
@@ -21,7 +22,7 @@ class OrderNotFoundError(OrderError):
 
 
 def _local_now() -> datetime:
-    return datetime.now()
+    return campus_now()
 
 
 def _validate_date(value: date) -> None:

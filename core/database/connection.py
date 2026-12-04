@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from sqlalchemy import URL, Engine, create_engine, event, select
+from sqlalchemy import URL, Engine, create_engine, event, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from core.config import CATEGORIES, DATABASE_PATH
-from core.database.models import Base, Category, MenuItem, Receipt, ReceiptItem
+from core.config import CATEGORIES, DATABASE_PATH, DEMO_SALES_HASHES, PREORDER_VENUE_TYPES
+from core.database.models import Base, Category, DataSource, MenuItem, Receipt, ReceiptItem, Venue
 
 
 def make_engine(database: str | Path = DATABASE_PATH) -> Engine:
@@ -34,6 +34,14 @@ def initialize_database(engine: Engine) -> None:
             connection.exec_driver_sql(
                 "ALTER TABLE venues ADD COLUMN recommendations_paused BOOLEAN NOT NULL DEFAULT 0"
             )
+        if connection.exec_driver_sql("PRAGMA user_version").scalar_one() == 0:
+            # Upgrade demo data once so later changes in the venue settings are retained.
+            demo_venues = select(DataSource.venue_id).where(DataSource.name.in_(DEMO_SALES_HASHES.values()))
+            connection.execute(
+                update(Venue).where(Venue.id.in_(demo_venues), Venue.type.in_(PREORDER_VENUE_TYPES))
+                .values(supports_preorders=True)
+            )
+            connection.exec_driver_sql("PRAGMA user_version = 1")
         connection.execute(
             insert(Category).on_conflict_do_nothing(index_elements=[Category.name]),
             [{"name": name} for name in CATEGORIES],

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from core.adapters import cafe_csv, cafeteria_csv, standard_csv
 from core.adapters.cafeteria_csv import ProductionLine
 from core.adapters.common import CsvFile, SaleLine
-from core.config import DEMO_DISH_CATEGORIES, DemoSettings
+from core.config import DEMO_DISH_CATEGORIES, PREORDER_VENUE_TYPES, DemoSettings
 from core.database.connection import verify_integrity
 from core.database.models import (
     Campus, CampusVenue, Category, DataSource, DishSubstitute, ImportBatch, MenuItem,
@@ -293,7 +293,7 @@ def demo_venue(session: Session, campus_id: int, name: str, venue_type: str) -> 
     venue = Venue(
         name=name, type=venue_type,
         ownership_type="university" if venue_type == "cafeteria" else "unknown",
-        supports_preorders=venue_type == "cafeteria",
+        supports_preorders=venue_type in PREORDER_VENUE_TYPES,
     )
     session.add(venue)
     session.flush()

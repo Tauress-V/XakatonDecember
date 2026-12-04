@@ -1,4 +1,3 @@
-from datetime import datetime, time, timedelta
 from decimal import Decimal
 from html import escape
 from uuid import UUID
@@ -7,10 +6,10 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from core import balancing, forecast, lunch, orders, traffic
+from core import balancing, forecast, lunch, orders
+from core.config import campus_now
 from core.database import repository as repo
 from core.database.models import Category, MenuItem
-from scripts.setup_demo import DEMO_DAY
 from views.common import VENUE_TYPES, number, percent, rub, venue_hours
 from views.order_pages import show_orders
 
@@ -43,6 +42,10 @@ browser_id = st.components.v2.component(
 )
 
 
+def slot_label(slot):
+    return f"{slot:%H:%M}–{slot + lunch.VISIT_INTERVAL:%H:%M}"
+
+
 def render(engine, session, campus_id, venues):
     st.title("Что сегодня на обед?")
     state = browser_id(key="browser_id", default={"visitor": None}, on_visitor_change=lambda: None)
@@ -59,35 +62,28 @@ def render(engine, session, campus_id, venues):
             st.info("Нужно разрешить хранение анонимного идентификатора в браузере.")
         return
 
-    with st.container(key="student_timing"):
-        day_col, arrival_col, start_col, end_col = st.columns(4)
-        day = day_col.date_input("Дата посещения", DEMO_DAY, format="DD.MM.YYYY")
-        start = start_col.time_input("Начало периода", time(12, 45), step=60)
-        end = end_col.time_input("Конец периода", time(13, 25), step=60)
-        arrival = arrival_col.time_input("Время прихода", start, step=60, key=f"arrival_{start}")
-    valid_range = day is not None and start is not None and end is not None and start < end
-    slot = None
-    if not valid_range:
-        st.warning("Укажите дату и диапазон времени, в котором конец позже начала.")
-    elif arrival is None or not start <= arrival < end:
-        st.warning("Выберите примерное время прихода внутри диапазона, чтобы получить предложение.")
-    else:
-        slot = traffic.bucket_start(datetime.combine(day, arrival), balancing.INTERVAL_MINUTES)
-        slot_end = slot + timedelta(minutes=balancing.INTERVAL_MINUTES)
-        st.caption(f"Интервал действия предложения {slot:%H:%M}–{slot_end:%H:%M}. "
-                   "Вы можете выбрать любую точку и удобное время.")
-    active = {venue.id: venue.name for venue in venues if venue.is_active}
-    if not active:
+    catalog = sorted((venue for venue in venues if venue.is_active), key=lambda venue: venue.name.casefold())
+    if not catalog:
         st.info("В кампусе пока нет действующих заведений.")
         return
+    active = {venue.id: venue.name for venue in catalog}
+    now = campus_now()
+    slots = lunch.visit_slots(now, catalog)
+    time_column, category_column, budget_column = st.columns(3)
+    selected_slot = time_column.selectbox(
+        "Интервал посещения", list(slots), format_func=slot_label, key=f"visit_slot_{now:%Y_%m_%d}",
+        placeholder="Выберите интервал" if slots else "Нет доступных интервалов",
+    )
+    slot = selected_slot if selected_slot in slots else None
+    if not slots:
+        st.info("На сегодня больше нет доступных интервалов. Меню заведений можно посмотреть ниже.")
     categories = dict(session.execute(
         select(Category.id, Category.name).join(MenuItem, MenuItem.category_id == Category.id)
         .where(MenuItem.venue_id.in_(active), MenuItem.is_active).distinct().order_by(Category.name)
     ).all())
     options = {"any": "Любая категория", "lunch": lunch.PREFERENCES["lunch"], **categories}
-    left, right = st.columns(2)
-    category = left.selectbox("Категория еды", options, format_func=options.__getitem__)
-    budget = right.number_input("Бюджет, ₽", min_value=0.0, value=None, placeholder="Любой")
+    category = category_column.selectbox("Категория еды", options, format_func=options.__getitem__)
+    budget = budget_column.number_input("Бюджет, ₽", min_value=0.0, value=None, placeholder="Любой")
     menu = lunch.menu_offers(
         session, active, category if isinstance(category, str) else "any",
         Decimal(str(budget)) if budget is not None else None,
@@ -95,7 +91,8 @@ def render(engine, session, campus_id, venues):
     )
     filtered = category != "any" or budget is not None
     assigned = balancing.get_assignment(session, campus_id, slot, visitor) if slot and visitor else None
-    if st.button("Получить предложение FoodFlow", type="primary", disabled=not slot or not visitor):
+    if st.button("Получить предложение FoodFlow", type="primary", disabled=not slot or not visitor,
+                 key=f"get_offer_{slot:%Y%m%d_%H%M}" if slot else "get_offer_no_slot"):
         assigned = balancing.issue_recommendation(
             engine, campus_id=campus_id, slot=slot, visitor_id=visitor,
             eligible_venue_ids=menu.keys() if filtered else None,
@@ -124,39 +121,32 @@ def render(engine, session, campus_id, venues):
     st.header("Заведения кампуса")
     st.caption("Исходные часы работы и мощности демонстрационных точек заданы условно.")
     comparison = forecast.ForecastComparison([], {})
-    short = comparison
-    if valid_range:
+    if slot:
+        end = slot + lunch.VISIT_INTERVAL
         comparison = forecast.compare_load(
-            session, day, start, end, venue_ids=active, history_days=balancing.HISTORY_DAYS,
-        )
-        short = forecast.forecast_series(
-            session, day, start, end, venue_ids=active, allow_partial_hours=True,
-            history_days=balancing.HISTORY_DAYS, align_to_clock=True,
+            session, slot.date(), slot.time(), end.time(), venue_ids=active,
+            history_days=balancing.HISTORY_DAYS, ends_at_midnight=end.date() != slot.date(),
         )
     predictions = {row.venue_id: row for row in comparison.forecasts}
-    catalog = sorted((venue for venue in venues if venue.is_active), key=lambda venue: venue.name.casefold())
+    open_venues = slots.get(slot, set())
     for index in range(0, len(catalog), 3):
         with st.container(key=f"venue_cards_{index}"):
             columns = st.columns(min(3, len(catalog) - index))
             for column, venue in zip(columns, catalog[index:index + 3]):
-                peak = max(
-                    (row for row in short.forecasts if row.venue_id == venue.id),
-                    key=lambda row: row.load_ratio, default=None,
-                )
                 with column.container(border=True):
                     venue_card(
-                        engine, session, venue, predictions.get(venue.id), peak, comparison.errors.get(venue.id),
-                        menu.get(venue.id, []), filtered, visitor, day, arrival,
+                        engine, session, venue, predictions.get(venue.id), comparison.errors.get(venue.id),
+                        menu.get(venue.id, []), filtered, visitor, slot if venue.id in open_venues else None,
                     )
 
 
-def venue_card(engine, session, venue, prediction, peak, error, offers, filtered, visitor, day, arrival):
+def venue_card(engine, session, venue, prediction, error, offers, filtered, visitor, order_slot):
     st.html(f'<h3 class="venue-name">{escape(venue.name)}</h3>')
     st.caption(f"{VENUE_TYPES[venue.type]} · {venue_hours(venue)} · "
                f"{'Принимает предзаказы' if venue.supports_preorders else 'Без предзаказа'}")
-    if peak and peak.load_ratio > 1:
+    if prediction and prediction.load_ratio > 1:
         st.badge("Прогноз перегрузки", icon=":material/warning:", color="red")
-    elif peak and peak.load_ratio > 0.75:
+    elif prediction and prediction.load_ratio > 0.75:
         st.badge("Высокая прогнозируемая нагрузка", color="orange")
     elif prediction:
         st.badge(f"Прогноз · {prediction.load_status} нагрузка", color="green" if prediction.load_ratio <= 0.5 else "blue")
@@ -172,22 +162,22 @@ def venue_card(engine, session, venue, prediction, peak, error, offers, filtered
             with preorder:
                 orderable = {dish.id: f"{dish.name} · {rub(dish.current_price_rub)}"
                              for dish in dishes if dish.current_price_rub is not None}
-                if visitor is None:
+                if order_slot is None:
+                    st.info("Выберите интервал в часы работы заведения.")
+                elif visitor is None:
                     st.info("Для предзаказа браузеру нужен доступ к локальному хранилищу.")
                 elif not orderable:
                     st.info("Пока нет блюд с указанной ценой для предзаказа.")
                 else:
-                    order_form(engine, venue.id, visitor, orderable, day, arrival)
+                    order_form(engine, venue.id, visitor, orderable, order_slot)
     with st.expander("Прогноз и меню", key=f"venue_details_{venue.id}"):
         if prediction:
             st.write(f"Ожидается {number(prediction.expected_receipts)} чеков · "
-                     f"средняя нагрузка {percent(prediction.load_ratio)}.")
+                     f"нагрузка за интервал {percent(prediction.load_ratio)}.")
             if prediction.hours_status != "confirmed":
                 st.caption("Доступность на выбранное время не подтверждена.")
         else:
-            st.caption(error or "Выберите дату и время для прогноза.")
-        if peak:
-            st.write(f"Пик {peak.start_time:%H:%M}–{peak.end_time:%H:%M} · {percent(peak.load_ratio)}")
+            st.caption(error or "Выберите интервал для прогноза.")
         if not dishes:
             st.info("Меню пока недоступно.")
         for dish in dishes:
@@ -195,26 +185,17 @@ def venue_card(engine, session, venue, prediction, peak, error, offers, filtered
                     f'<b>{rub(dish.current_price_rub)}</b></div>')
 
 
-def order_form(engine, venue_id, visitor, dishes, day, arrival):
-    with st.form(f"preorder_{venue_id}"):
+def order_form(engine, venue_id, visitor, dishes, slot):
+    with st.form(f"preorder_{venue_id}_{slot:%Y%m%d_%H%M}"):
+        st.caption(f"Получение {slot_label(slot)}")
         dish = st.selectbox("Блюдо", dishes, format_func=dishes.__getitem__, key=f"preorder_dish_{venue_id}")
         quantity = st.number_input("Количество порций", min_value=1, value=1, key=f"preorder_quantity_{venue_id}")
-        now = datetime.now()
-        today = now.date()
-        suggested_time = arrival or time(13)
-        suggested_day = today + timedelta(days=suggested_time <= now.time())
-        pickup = st.date_input("Дата получения", max(day or today, suggested_day), min_value=today,
-                               format="DD.MM.YYYY", key=f"preorder_date_{venue_id}")
-        at = st.time_input("Время получения", suggested_time, step=60, key=f"preorder_time_{venue_id}")
         if st.form_submit_button("Оформить предзаказ", type="primary"):
-            if pickup is None or at is None:
-                st.error("Укажите дату и время получения.")
-                return
             try:
                 with Session(engine) as write, write.begin():
                     order = orders.create_order(
                         write, venue_id=venue_id, dish_id=dish, customer_name=visitor, quantity=quantity,
-                        pickup_date=pickup, pickup_time=at,
+                        pickup_date=slot.date(), pickup_time=slot.time(),
                     )
                     message = f"Предзаказ №{order.id} на {rub(order.total_price_rub)} ожидает подтверждения."
             except orders.OrderError as error:

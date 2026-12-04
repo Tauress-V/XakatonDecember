@@ -27,6 +27,31 @@ def test_schema_and_foreign_keys(engine):
         session.add(Campus(university_id=999, name="Недействительный кампус"))
 
 
+def test_demo_preorder_migration_runs_once_and_keeps_other_venue_settings(demo_engine):
+    with Session(demo_engine) as session, session.begin():
+        session.connection().exec_driver_sql("PRAGMA user_version = 0")
+        for venue in repo.get_venues(session):
+            if venue.type == "cafe":
+                repo.update_venue_settings(session, venue.id, supports_preorders=False)
+        custom = repo.add_venue(session, name="Своя кофейня", venue_type="cafe")
+        assert custom.supports_preorders is True
+        repo.update_venue_settings(session, custom.id, supports_preorders=False)
+        custom_id = custom.id
+
+    initialize_database(demo_engine)
+    with Session(demo_engine) as session, session.begin():
+        assert [venue.id for venue in repo.get_venues(session) if not venue.supports_preorders] == [custom_id]
+        cafeteria = next(venue for venue in repo.get_venues(session) if venue.type == "cafeteria")
+        repo.update_venue_settings(session, cafeteria.id, supports_preorders=False)
+        cafeteria_id = cafeteria.id
+
+    initialize_database(demo_engine)
+    with Session(demo_engine) as session:
+        assert {venue.id for venue in repo.get_venues(session) if not venue.supports_preorders} == {
+            custom_id, cafeteria_id,
+        }
+
+
 def test_repository_queries_and_updates(engine):
     import_demo(engine, DATASET_DIR)
     with Session(engine) as session, session.begin():

@@ -1,5 +1,6 @@
 from datetime import date, datetime, time
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from enum import StrEnum
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, Enum, ForeignKey, Index, Numeric,
@@ -49,6 +50,7 @@ class Venue(Base):
     opening_time: Mapped[time | None] = mapped_column(Time)
     closing_time: Mapped[time | None] = mapped_column(Time)
     supports_preorders: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    recommendations_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
 
 
@@ -88,6 +90,79 @@ class MenuItem(Base):
     batch_unit: Mapped[str | None]
     cooking_minutes: Mapped[int | None]
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+
+
+class LunchRecommendation(Base):
+    __tablename__ = "lunch_recommendations"
+    __table_args__ = (Index("ix_lunch_recommendations_slot", "slot"),)
+
+    session_token: Mapped[str] = mapped_column(String(32), primary_key=True)
+    slot: Mapped[datetime] = mapped_column(DateTime, primary_key=True)
+    venue_id: Mapped[int] = mapped_column(ForeignKey("venues.id"), primary_key=True)
+
+
+class IssuedRecommendation(Base):
+    __tablename__ = "issued_recommendations"
+    __table_args__ = (
+        Index("ix_issued_recommendations_campus_slot", "campus_id", "slot"),
+        Index("ix_issued_recommendations_venue_slot", "venue_id", "slot"),
+    )
+
+    visitor_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    campus_id: Mapped[int] = mapped_column(ForeignKey("campuses.id"), primary_key=True)
+    slot: Mapped[datetime] = mapped_column(DateTime, primary_key=True)
+    venue_id: Mapped[int] = mapped_column(ForeignKey("venues.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class RecommendationSettings(Base):
+    __tablename__ = "recommendation_settings"
+    __table_args__ = (
+        CheckConstraint("safety_reserve >= 0 AND safety_reserve <= 1"),
+        CheckConstraint("hourly_limit >= 0"),
+    )
+
+    campus_id: Mapped[int] = mapped_column(ForeignKey("campuses.id"), primary_key=True)
+    safety_reserve: Mapped[Decimal] = mapped_column(Numeric(5, 4))
+    hourly_limit: Mapped[int]
+
+
+class OrderStatus(StrEnum):
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    __table_args__ = (
+        CheckConstraint("typeof(quantity) = 'integer' AND quantity > 0"),
+        CheckConstraint("unit_price_rub >= 0"),
+        CheckConstraint("length(trim(customer_name)) > 0"),
+        Index("ix_orders_venue_pickup_status", "venue_id", "pickup_date", "status"),
+        Index("ix_orders_dish_pickup_status", "menu_item_id", "pickup_date", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    venue_id: Mapped[int] = mapped_column(ForeignKey("venues.id"))
+    menu_item_id: Mapped[int] = mapped_column(ForeignKey("menu_items.id"))
+    customer_name: Mapped[str]
+    quantity: Mapped[int]
+    unit_price_rub: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    pickup_date: Mapped[date] = mapped_column(Date)
+    pickup_time: Mapped[time | None] = mapped_column(Time)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    status: Mapped[OrderStatus] = mapped_column(Enum(
+        OrderStatus, name="order_status", native_enum=False, create_constraint=True,
+        validate_strings=True, values_callable=lambda statuses: [status.value for status in statuses],
+    ), default=OrderStatus.PENDING, server_default=OrderStatus.PENDING.value)
+
+    @property
+    def total_price_rub(self) -> Decimal:
+        with localcontext() as context:
+            context.prec = max(context.prec, 31)
+            return self.unit_price_rub * self.quantity
 
 
 class Receipt(Base):

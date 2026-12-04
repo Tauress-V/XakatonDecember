@@ -13,7 +13,7 @@ from core.database.models import (
 
 VENUE_SETTINGS = {
     "name", "type", "ownership_type", "address", "capacity_per_hour", "opening_time",
-    "closing_time", "supports_preorders", "is_active",
+    "closing_time", "supports_preorders", "is_active", "recommendations_paused",
 }
 MENU_SETTINGS = {
     "batch_size", "batch_unit", "cooking_minutes", "unit_cost_rub", "current_price_rub",

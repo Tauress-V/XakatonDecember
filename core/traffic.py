@@ -56,10 +56,12 @@ def bucket_start(stamp: datetime, minutes: int) -> datetime:
 def traffic_series(
     session: Session, *, venue_ids: Iterable[int] | None = None,
     start: datetime | None = None, end: datetime | None = None, interval_minutes: int = 15,
-    observed_dates: ObservationDates | None = None,
+    observed_dates: ObservationDates | None = None, time_range: tuple[time, time] | None = None,
 ) -> pd.DataFrame:
     validate_period(start, end)
     step = interval_delta(interval_minutes)
+    if time_range is not None and time_range[0] >= time_range[1]:
+        raise ValueError("Конец ежедневного интервала должен быть позже начала")
     venues = repo.get_venues(session, venue_ids)
     ids = [venue.id for venue in venues]
     # Infer coverage from the whole calendar day, even for subday filters.
@@ -75,6 +77,7 @@ def traffic_series(
         (receipt.venue_id, bucket_start(receipt.datetime, interval_minutes))
         for receipt in receipts
         if (start is None or receipt.datetime >= start) and (end is None or receipt.datetime < end)
+        and (time_range is None or time_range[0] <= receipt.datetime.time() < time_range[1])
     )
     records = []
     for venue in venues:
@@ -82,6 +85,9 @@ def traffic_series(
             midnight = datetime.combine(day, time.min)
             lower = max(midnight, start) if start is not None else midnight
             upper = min(midnight + timedelta(days=1), end) if end is not None else midnight + timedelta(days=1)
+            if time_range is not None:
+                lower = max(lower, datetime.combine(day, time_range[0]))
+                upper = min(upper, datetime.combine(day, time_range[1]))
             if lower >= upper:
                 continue
             tick = bucket_start(lower, interval_minutes)
@@ -107,7 +113,7 @@ def _profile(series: pd.DataFrame, *, by_weekday: bool) -> pd.DataFrame:
     keys = ["venue_id", "venue_name"]
     series = series.assign(interval_start_time=series.interval_start.dt.time)
     if by_weekday:
-        series = series.assign(weekday=series.interval_start.dt.weekday)
+        series = series.assign(weekday=series.interval_start.dt.day_of_week)
         keys.append("weekday")
     keys.append("interval_start_time")
     return series.groupby(keys, as_index=False).agg(
@@ -118,11 +124,11 @@ def _profile(series: pd.DataFrame, *, by_weekday: bool) -> pd.DataFrame:
 def traffic_heatmap(
     session: Session, *, venue_ids: Iterable[int] | None = None,
     start: datetime | None = None, end: datetime | None = None, interval_minutes: int = 15,
-    observed_dates: ObservationDates | None = None,
+    observed_dates: ObservationDates | None = None, time_range: tuple[time, time] | None = None,
 ) -> pd.DataFrame:
     series = traffic_series(
         session, venue_ids=venue_ids, start=start, end=end, interval_minutes=interval_minutes,
-        observed_dates=observed_dates,
+        observed_dates=observed_dates, time_range=time_range,
     )
     return _profile(_full_bins(series, interval_minutes), by_weekday=True)
 
@@ -141,6 +147,7 @@ def find_peak_intervals(
     session: Session, *, venue_ids: Iterable[int] | None = None,
     start: datetime | None = None, end: datetime | None = None, interval_minutes: int = 15,
     weekday: int | None = None, day: date | None = None, observed_dates: ObservationDates | None = None,
+    time_range: tuple[time, time] | None = None,
 ) -> list[PeakInterval]:
     validate_period(start, end)
     if weekday is not None and (weekday not in range(7) or day is not None):
@@ -154,7 +161,7 @@ def find_peak_intervals(
             return []
     series = traffic_series(
         session, venue_ids=venue_ids, start=start, end=end, interval_minutes=interval_minutes,
-        observed_dates=observed_dates,
+        observed_dates=observed_dates, time_range=time_range,
     )
     if weekday is not None:
         heatmap = _profile(_full_bins(series, interval_minutes), by_weekday=True)
@@ -222,6 +229,7 @@ def analyze_traffic_lag(
     session: Session, source_venue_id: int, target_venue_id: int, *,
     start: datetime | None = None, end: datetime | None = None, interval_minutes: int = 15,
     max_lag_minutes: int = 60, observed_dates: ObservationDates | None = None,
+    time_range: tuple[time, time] | None = None,
 ) -> TrafficLag:
     if source_venue_id == target_venue_id:
         raise ValueError("Выберите два разных заведения")
@@ -231,6 +239,6 @@ def analyze_traffic_lag(
         raise ValueError("Одно из сравниваемых заведений не найдено")
     series = traffic_series(
         session, venue_ids=[source_venue_id, target_venue_id], start=start, end=end,
-        interval_minutes=interval_minutes, observed_dates=observed_dates,
+        interval_minutes=interval_minutes, observed_dates=observed_dates, time_range=time_range,
     )
     return _lag_result(series, source_venue_id, target_venue_id, interval_minutes, max_lag_minutes)

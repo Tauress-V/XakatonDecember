@@ -8,7 +8,7 @@ import pandas as pd
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from core import analytics, economics, forecast, production, recommendations, substitutes, traffic
+from core import analytics, economics, forecast, orders, production, recommendations, substitutes, traffic
 from core.config import DATABASE_PATH
 from core.database import repository as repo
 from core.database.connection import make_engine
@@ -34,6 +34,10 @@ FoodFlow — консоль разработчика
 16. Рекомендации по загруженности
 17. Недельный план рекомендаций
 18. Экспорт рекомендаций в CSV
+19. Создать предзаказ
+20. Просмотреть предзаказы
+21. Подтвердить, отменить или завершить предзаказ
+22. Посмотреть зарезервированные порции по блюдам
 0. Выход
 """
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
@@ -68,6 +72,7 @@ LABELS = {
     "dish_name": "Блюдо", "expected_demand": "Ожидаемый спрос", "target_demand": "Целевой объём",
     "historical_min": "Мин. продаж", "historical_max": "Макс. продаж", "sellout_days": "Дней полной распродажи",
     "batches": "Партий", "recommended_portions": "Рекомендуется приготовить", "reason": "Обоснование",
+    "reserved_portions": "Зарезервировано", "remaining_planned_portions": "Остаток планового объёма",
     "planned_expected_shortage": "Ожидаемый дефицит", "planned_expected_waste": "Ожидаемые списания",
     "planned_writeoff_cost": "Себестоимость списаний, ₽",
     "financial_result_change": "Изменение финансового результата, ₽", "scenario": "Сценарий",
@@ -375,9 +380,17 @@ def settings(session, venues):
     print(f"Начало работы — {opening if opening is not None else 'не задано'}.")
     print(f"Конец работы — {closing if closing is not None else 'не задан'}.")
 
-    action = choose("1 — пропускная способность и часы, 2 — меню и партии, 3 — цены и себестоимость, 0 — назад:",
-                    {"1": "venue", "2": "menu", "3": "prices", "0": "back"})
+    print(f"Предзаказы — {'включены' if venue.supports_preorders else 'выключены'}.")
+    action = choose("1 — пропускная способность и часы, 2 — меню и партии, 3 — цены и себестоимость, "
+                    "4 — предзаказы, 0 — назад:",
+                    {"1": "venue", "2": "menu", "3": "prices", "4": "preorders", "0": "back"})
     if action == "back":
+        return
+    if action == "preorders":
+        enabled = choose("1 — включить предзаказы, 2 — выключить:", {"1": True, "2": False})
+        if confirmed():
+            repo.update_venue_settings(session, venue.id, supports_preorders=enabled)
+            print("Настройка предзаказов сохранена.")
         return
     print("Enter сохраняет текущее поле, «-» очищает настройку.")
     if action == "venue":
@@ -483,6 +496,7 @@ def optimize_report(session, venues):
         return
     show_table("Оптимизация производства", pd.DataFrame([production.production_plan_record(plan)]), [
         "expected_demand", "target_demand", "batch_size", "batches", "recommended_portions",
+        "reserved_portions", "remaining_planned_portions",
         "planned_expected_shortage", "planned_expected_waste", "planned_writeoff_cost",
         "financial_result_change",
     ])
@@ -503,7 +517,8 @@ def production_day_report(session, venues):
 def print_production_table(title, plan):
     columns = [
         "date", "venue_name", "dish_name", "expected_demand", "target_demand", "batches",
-        "recommended_portions", "planned_expected_waste", "planned_writeoff_cost",
+        "recommended_portions", "reserved_portions", "remaining_planned_portions",
+        "planned_expected_waste", "planned_writeoff_cost",
         "planned_expected_shortage", "financial_result_change", "reason",
     ]
     show_table(title, plan.reindex(columns=columns))
@@ -596,6 +611,92 @@ def weekly_report(session, campus_id, *, export=False):
 
 
 
+def order_status(value):
+    return {
+        orders.OrderStatus.PENDING: "Ожидает подтверждения",
+        orders.OrderStatus.CONFIRMED: "Подтверждён",
+        orders.OrderStatus.COMPLETED: "Выдан",
+        orders.OrderStatus.CANCELLED: "Отменён",
+    }[value]
+
+
+def show_orders(session, venues, entries):
+    names = {venue.id: venue.name for venue in venues}
+    dishes = {dish.id: dish.name for venue in venues for dish in repo.get_menu(session, venue.id)}
+    show_table("Предзаказы", pd.DataFrame([
+        {
+            "ID заказа": entry.id, "venue_name": names[entry.venue_id],
+            "dish_name": dishes[entry.menu_item_id], "Заказчик": entry.customer_name,
+            "Порций": entry.quantity, "Цена порции, ₽": entry.unit_price_rub,
+            "Сумма, ₽": entry.total_price_rub, "Дата получения": entry.pickup_date,
+            "Время получения": entry.pickup_time, "Статус": order_status(entry.status),
+        }
+        for entry in entries
+    ]))
+
+
+def order_create_report(session, venues):
+    supported = [venue for venue in venues if venue.is_active and venue.supports_preorders]
+    if not supported:
+        raise ValueError("Включите предзаказы для нужного заведения в пункте 9, действие 4")
+    dish = select_dish(session, supported)
+    name = ask("Имя или демонстрационный ID заказчика:")
+    quantity = int(ask("Количество порций:"))
+    day = parse_date(ask("Дата получения ГГГГ-ММ-ДД:"))
+    picked = ask("Время получения ЧЧ:ММ (Enter — без времени):")
+    pickup = parse_time(picked) if picked else None
+    print(f"{dish.name}, {quantity} порц. на {day}. Цена порции в меню — {dish.current_price_rub} ₽.")
+    if not confirmed():
+        return
+    entry = orders.create_order(
+        session, venue_id=dish.venue_id, dish_id=dish.id, customer_name=name,
+        quantity=quantity, pickup_date=day, pickup_time=pickup,
+    )
+    print(f"Заказ №{entry.id} создан на {entry.total_price_rub:.2f} ₽. Ожидает подтверждения управляющего.")
+
+
+def order_list_report(session, venues):
+    ids = selection(venues)
+    day = ask("Дата получения ГГГГ-ММ-ДД (Enter — все даты):")
+    status = ask("Статус pending / confirmed / completed / cancelled (Enter — все):")
+    customer = ask("Имя или ID заказчика (Enter — все):")
+    show_orders(session, venues, orders.get_orders(
+        session, venue_ids=ids, pickup_date=parse_date(day) if day else None,
+        status=status or None, customer_name=customer or None,
+    ))
+
+
+def order_transition_report(session, venues):
+    entry = orders.get_order(session, int(ask("ID заказа из списка в пункте 20:")))
+    if entry is None or entry.venue_id not in {venue.id for venue in venues}:
+        raise ValueError("Заказ не найден в выбранном кампусе")
+    show_orders(session, venues, [entry])
+    action = choose(
+        "1 — подтвердить, 2 — отменить, 3 — оформить выдачу, 0 — назад:",
+        {"1": orders.confirm_order, "2": orders.cancel_order, "3": orders.complete_order, "0": False},
+    )
+    if action and confirmed():
+        updated = action(session, entry.id)
+        print(f"Заказ №{updated.id}. Статус — {order_status(updated.status)}.")
+
+
+def order_reserve_report(session, venues):
+    ids = selection(venues)
+    day = parse_date(ask("Дата получения ГГГГ-ММ-ДД:"))
+    selected = {venue.id: venue.name for venue in venues}
+    records = []
+    for venue_id in ids:
+        reserved = orders.get_reserved_portions_by_venue(session, venue_id, day)
+        for dish in repo.get_menu(session, venue_id):
+            if dish.id in reserved:
+                records.append({
+                    "venue_name": selected[venue_id], "dish_id": dish.id, "dish_name": dish.name,
+                    "reserved_portions": reserved[dish.id],
+                })
+    show_table("Подтверждённые резервы по блюдам", pd.DataFrame(records))
+
+
+
 def campuses(session):
     return {
         campus.id: f"{university.name} / {campus.name}"
@@ -627,6 +728,8 @@ def run(engine):
         "16": lambda session, venues: load_recommendation_report(session, venues, current),
         "17": lambda session, venues: weekly_report(session, current),
         "18": lambda session, venues: weekly_report(session, current, export=True),
+        "19": order_create_report, "20": order_list_report,
+        "21": order_transition_report, "22": order_reserve_report,
     }
     while True:
         print(MENU)

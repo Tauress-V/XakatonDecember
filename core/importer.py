@@ -293,6 +293,7 @@ def demo_venue(session: Session, campus_id: int, name: str, venue_type: str) -> 
     venue = Venue(
         name=name, type=venue_type,
         ownership_type="university" if venue_type == "cafeteria" else "unknown",
+        supports_preorders=venue_type == "cafeteria",
     )
     session.add(venue)
     session.flush()

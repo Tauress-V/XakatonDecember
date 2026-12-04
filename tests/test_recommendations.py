@@ -110,6 +110,25 @@ def test_no_alternative_and_explicit_unknown_capacity(session, add_receipts):
     assert indexed[unconfigured.id].forecast_load is None
 
 
+def test_weekly_sources_share_target_reserve(session, add_receipts):
+    campus, _ = add_campuses(session)
+    first, second, target = [
+        create_venue(session, name, campus, capacity, opening_time=time(11), closing_time=time(15))
+        for name, capacity in (("А", 20), ("Б", 20), ("В", 40))
+    ]
+    stamp = datetime(2026, 11, 9, 12, 5)
+    for venue, count in ((first, 10), (second, 11), (target, 3)):
+        add_receipts(venue.id, stamp, count)
+    day = date(2026, 11, 16)
+    frames = rec.generate_weekly_recommendations(
+        session, day, day, campus_id=campus, start_time=time(12), end_time=time(12, 30),
+        shared_reserve=Decimal("0.10"),
+    )
+    affected = frames.loc[frames.recommendation_type.eq("relieve")]
+    assert affected.alternative_venue_id.tolist() == [target.id, target.id]
+    assert affected.transfer_potential_transfer.tolist() == [Decimal(5), Decimal(1)]
+
+
 def test_weekly_plan_varied_venues_and_bom_export(demo_engine, tmp_path):
     with Session(demo_engine) as session:
         venues = repo.get_venues(session)

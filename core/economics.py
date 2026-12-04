@@ -63,6 +63,7 @@ def acceptance_fraction(acceptance_rate: Number | str) -> Decimal:
 def estimate_transfer(
     source_expected: Number, source_capacity: Number, target_expected: Number,
     target_capacity: Number, *, acceptance_rate: Number = DEFAULT_ACCEPTANCE_RATE,
+    transfer_limit: Number | None = None,
 ) -> TransferEstimate:
     rate = acceptance_fraction(acceptance_rate)
     excess = max(ZERO, nonnegative(source_expected, "Прогноз источника")
@@ -70,6 +71,8 @@ def estimate_transfer(
     reserve = max(ZERO, nonnegative(target_capacity, "Вместимость альтернативы")
                   - nonnegative(target_expected, "Прогноз альтернативы"))
     potential = min(excess, reserve)
+    if transfer_limit is not None:
+        potential = min(potential, nonnegative(transfer_limit, "Предел перенаправления"))
     return TransferEstimate(excess, reserve, potential, rate, potential * rate)
 
 

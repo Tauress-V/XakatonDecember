@@ -1,0 +1,300 @@
+:root {
+    color-scheme: light;
+    --foodflow-green: #0c3b2e;
+    --foodflow-accent: #087348;
+    --foodflow-text: #101e18;
+    --foodflow-muted: #4b5e55;
+    --foodflow-border: #d9e4dd;
+    --foodflow-surface: #f1f6f3;
+}
+
+[data-testid="stAppViewContainer"] {
+    background: #e6eee9;
+    color: var(--foodflow-text);
+}
+
+[data-testid="stHeader"], [data-testid="stDecoration"] {
+    visibility: hidden;
+}
+
+[data-testid="stMainBlockContainer"] {
+    max-width: 92rem;
+    min-height: 100vh;
+    padding: 0 1rem 2rem;
+    background: var(--foodflow-surface);
+}
+
+[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"],
+.st-key-preferences [data-testid="stVerticalBlock"],
+.st-key-recommendation [data-testid="stVerticalBlock"] {
+    gap: 0.65rem;
+}
+
+.brand {
+    margin: 0 -1rem 0.2rem;
+    padding: 0.72rem 1rem;
+    color: white;
+    background: var(--foodflow-green);
+    font-size: clamp(1.1rem, 2vw, 1.45rem);
+    font-weight: 750;
+    letter-spacing: 0.02em;
+}
+
+.brand span {
+    color: #a1efbf;
+    margin-right: 0.35rem;
+}
+
+.stMarkdown h1.page-title {
+    color: var(--foodflow-text);
+    padding: 0;
+    font-size: 1.42rem;
+    line-height: 1.25;
+}
+
+.stMarkdown p.date-line,
+.stMarkdown p.field-label {
+    margin: 0;
+    color: var(--foodflow-muted);
+    font-size: 0.85rem;
+}
+
+[data-testid="stExpander"] details {
+    border-color: var(--foodflow-border);
+    background: #f7faf8;
+}
+
+[data-testid="stExpander"] summary p {
+    color: var(--foodflow-muted);
+    font-size: 0.8rem;
+}
+
+.st-key-preferences [data-testid="stHorizontalBlock"] {
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+}
+
+.st-key-preferences [data-testid="stColumn"] {
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+}
+
+.st-key-preferences button,
+.st-key-recommendation button {
+    color: var(--foodflow-text);
+    border: 1px solid var(--foodflow-border);
+    background: #fff;
+    box-shadow: none;
+}
+
+.st-key-preferences button {
+    min-height: 4.05rem;
+    border-radius: 0.75rem;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.42rem 0.24rem;
+}
+
+.st-key-preferences button p,
+.st-key-recommendation button p {
+    font-size: 0.82rem;
+    line-height: 1.2;
+}
+
+.st-key-preferences button span[data-testid="stIconMaterial"] {
+    color: var(--foodflow-accent);
+    font-size: 1.13rem;
+}
+
+.st-key-preferences button:hover,
+.st-key-preferences button[kind="primary"],
+.st-key-recommendation button:hover {
+    color: var(--foodflow-green);
+    border-color: var(--foodflow-accent);
+    background: #dcefe4;
+}
+
+.stMarkdown p.budget-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 0.2rem 0 0;
+    color: var(--foodflow-muted);
+    font-size: 0.85rem;
+}
+
+.budget-label strong {
+    color: var(--foodflow-text);
+    font-size: 0.91rem;
+}
+
+[data-testid="stSlider"] [role="slider"] {
+    background: var(--foodflow-accent);
+}
+
+[data-testid="stSliderThumbValue"],
+[data-testid="stSliderTickBar"] {
+    visibility: hidden;
+}
+
+[data-testid="stMarkdownContainer"] hr {
+    margin: 0.05rem 0 0.25rem;
+    border-color: var(--foodflow-border);
+}
+
+.st-key-get_offer button {
+    color: white;
+    background: var(--foodflow-green);
+    border-color: var(--foodflow-green);
+    border-radius: 0.75rem;
+    min-height: 2.65rem;
+}
+
+.st-key-get_offer button:hover {
+    color: white;
+    background: var(--foodflow-accent);
+    border-color: var(--foodflow-accent);
+}
+
+.st-key-recommendation {
+    padding: 0.85rem;
+    border-radius: 0.95rem;
+    background: #fff;
+}
+
+.offer .offer-label {
+    color: var(--foodflow-accent);
+    font-size: 0.8rem;
+    margin-bottom: 0.35rem;
+}
+
+.stMarkdown .offer h2 {
+    color: var(--foodflow-text);
+    padding: 0;
+    font-size: 1.15rem;
+    line-height: 1.35;
+}
+
+.stMarkdown .offer p {
+    margin: 0.42rem 0 0;
+    color: var(--foodflow-text);
+    font-size: 0.87rem;
+}
+
+.stMarkdown .offer .offer-price {
+    color: var(--foodflow-accent);
+    font-weight: 750;
+    font-size: 1.05rem;
+}
+
+.stMarkdown .offer .offer-reason {
+    color: var(--foodflow-muted);
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.st-key-recommendation button {
+    border-radius: 1rem;
+    min-height: 2rem;
+}
+
+.stMarkdown h2.section-title {
+    color: var(--foodflow-text);
+    padding: 0.25rem 0 0;
+    font-size: 0.93rem;
+}
+
+.dish-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.8rem;
+    background: #fff;
+    border-radius: 0.65rem;
+    padding: 0.65rem 0.75rem;
+    color: var(--foodflow-text);
+    font-size: 0.84rem;
+}
+
+.dish-row small {
+    display: block;
+    margin-top: 0.22rem;
+    color: var(--foodflow-muted);
+}
+
+.dish-row b {
+    color: var(--foodflow-accent);
+    white-space: nowrap;
+}
+
+.venue-name {
+    color: var(--foodflow-green);
+    font-size: 1.15rem;
+    line-height: 1.3;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+[class*="st-key-venue_cards_"] [data-testid="stVerticalBlockBorderWrapper"] {
+    background: #fff;
+    border-radius: 0.9rem;
+}
+
+.dish-row strong {
+    overflow-wrap: anywhere;
+}
+
+[class*="st-key-heatmap_"] [data-testid="stVegaLiteChart"] {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+[class*="st-key-dense_heatmap_"] {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+[data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"] {
+    overflow-wrap: anywhere;
+}
+
+[data-testid="stMainBlockContainer"] [data-testid="stWidgetLabel"] {
+    color: var(--foodflow-text);
+}
+
+[data-testid="stMainBlockContainer"] [data-testid="stColumn"] {
+    min-width: 0;
+}
+
+[data-testid="stMainBlockContainer"] [data-testid="stMetric"] {
+    background: #fff;
+    border-radius: 0.75rem;
+}
+
+.dish-row {
+    margin-bottom: 0.35rem;
+}
+
+@media (max-width: 600px) {
+    [data-testid="stMainBlockContainer"] [data-testid="stHorizontalBlock"] {
+        flex-wrap: wrap;
+        gap: 0.65rem;
+    }
+
+    [data-testid="stMainBlockContainer"] [data-testid="stColumn"] {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+    }
+
+    .st-key-student_timing [data-testid="stColumn"] {
+        flex: 1 1 calc(50% - 0.35rem) !important;
+        width: calc(50% - 0.35rem) !important;
+    }
+
+    [data-testid="stMainBlockContainer"] button,
+    [data-testid="stMainBlockContainer"] [role="combobox"],
+    [data-testid="stExpander"] summary {
+        min-height: 2.75rem;
+    }
+}
+

@@ -17,7 +17,7 @@ def test_schema_and_foreign_keys(engine):
     assert set(inspect(engine).get_table_names()) == {
         "universities", "campuses", "venues", "campus_venues", "categories", "menu_items",
         "receipts", "receipt_items", "production", "dish_substitutes", "data_sources",
-        "import_batches",
+        "import_batches", "orders", "lunch_recommendations", "issued_recommendations", "recommendation_settings",
     }
     initialize_database(engine)
     with Session(engine) as session:

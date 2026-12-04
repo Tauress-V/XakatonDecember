@@ -29,6 +29,11 @@ def initialize_database(engine: Engine) -> None:
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         Base.metadata.create_all(connection)
+        columns = {row.name for row in connection.exec_driver_sql("PRAGMA table_info(venues)")}
+        if "recommendations_paused" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE venues ADD COLUMN recommendations_paused BOOLEAN NOT NULL DEFAULT 0"
+            )
         connection.execute(
             insert(Category).on_conflict_do_nothing(index_elements=[Category.name]),
             [{"name": name} for name in CATEGORIES],

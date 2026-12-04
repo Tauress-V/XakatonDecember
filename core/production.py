@@ -8,6 +8,7 @@ from math import ceil
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from core import orders
 from core._observations import ObservationDates, observation_dates
 from core.database import repository as repo
 from core.database.models import MenuItem, Production
@@ -47,6 +48,10 @@ class BatchPlan:
     reserved_portions: int
     economics: ProductionEconomics
 
+    @property
+    def remaining_planned_portions(self) -> int:
+        return self.recommended_portions - self.reserved_portions
+
 
 @dataclass(frozen=True, slots=True)
 class ProductionPlan:
@@ -70,14 +75,17 @@ class ProductionBacktest:
 
 PLAN_COLUMNS = (
     "date", "venue_id", "venue_name", "dish_id", "dish_name", "available", "reason",
-    "expected_demand", "target_demand", "historical_days_count", "batch_size", "batch_unit", "batches",
-    "baseline_source", "recommended_portions", "revenue_change", "financial_result_change",
+    "historical_expected_demand", "expected_demand", "target_demand", "historical_days_count",
+    "batch_size", "batch_unit", "batches",
+    "baseline_source", "recommended_portions", "reserved_portions", "remaining_planned_portions",
+    "revenue_change", "financial_result_change",
     *(f"{prefix}_{name}" for prefix in ("baseline", "planned")
       for name in ProductionEconomics.__dataclass_fields__),
 )
 PLAN_INTEGER_COLUMNS = (
     "venue_id", "dish_id", "historical_days_count", "batch_size", "batches", "recommended_portions",
 )
+PLAN_RESERVATION_COLUMNS = ("reserved_portions", "remaining_planned_portions")
 BACKTEST_COLUMNS = (
     "date", "venue_id", "venue_name", "dish_id", "dish_name", "available", "reason",
     "historical_days_count", "expected_demand", "target_demand", "batch_size", "batches",
@@ -204,13 +212,17 @@ def _batch_size(size: int | None) -> int:
     return size
 
 
+def _validate_reservation(reserved_portions: int) -> None:
+    if isinstance(reserved_portions, bool) or not isinstance(reserved_portions, int) or reserved_portions < 0:
+        raise ValueError("Количество зарезервированных порций должно быть целым неотрицательным")
+
+
 def choose_batches(
     expected_demand: Number, target_demand: Number, batch_size: int, price: Number, unit_cost: Number,
     *, allowed_shortage: Number = 0, reserved_portions: int = 0,
 ) -> BatchPlan:
     size = _batch_size(batch_size)
-    if isinstance(reserved_portions, bool) or not isinstance(reserved_portions, int) or reserved_portions < 0:
-        raise ValueError("Количество зарезервированных порций должно быть целым неотрицательным")
+    _validate_reservation(reserved_portions)
     expected = max(nonnegative(expected_demand, "Ожидаемый спрос"), Decimal(reserved_portions))
     target = max(nonnegative(target_demand, "Целевой объём"), Decimal(reserved_portions))
     shortage = nonnegative(allowed_shortage, "Допустимый дефицит")
@@ -279,20 +291,25 @@ def optimize_production(
 ) -> ProductionPlan:
     stock = _method(method, safety_stock)
     dish = _dish(session, dish_id)
+    _validate_reservation(reserved_portions)
+    confirmed = orders.get_reserved_portions(session, dish.id, forecast_date)
     return _optimized(
         _history(session, [dish.venue_id], forecast_date, observed_dates), dish, forecast_date,
         method=method, stock=stock, allowed_shortage=allowed_shortage,
-        reserved_portions=reserved_portions, baseline_production=baseline_production,
+        reserved_portions=max(reserved_portions, confirmed), baseline_production=baseline_production,
     )
 
 
 def production_plan_record(plan: ProductionPlan) -> dict:
     batch = plan.batch_plan
     return {
+        "historical_expected_demand": plan.demand.historical_mean,
         "expected_demand": batch.expected_demand, "target_demand": batch.target_demand,
         "historical_days_count": plan.demand.historical_days_count, "batch_size": batch.batch_size,
         "batch_unit": plan.batch_unit, "batches": batch.batches, "baseline_source": plan.baseline_source,
         "recommended_portions": batch.recommended_portions, "revenue_change": plan.revenue_change,
+        "reserved_portions": batch.reserved_portions,
+        "remaining_planned_portions": batch.remaining_planned_portions,
         "financial_result_change": plan.financial_result_change, "reason": plan.reason,
         **{f"baseline_{name}": value for name, value in asdict(plan.baseline).items()},
         **{f"planned_{name}": value for name, value in asdict(batch.economics).items()},
@@ -302,23 +319,25 @@ def production_plan_record(plan: ProductionPlan) -> dict:
 def _daily_plans(
     session: Session, forecast_date: date, *, venue_ids: Iterable[int] | None,
     method: str, safety_stock: Number, allowed_shortage: Number, observed_dates: ObservationDates | None,
-) -> list[tuple[MenuItem, ProductionPlan | None, str | None]]:
+) -> list[tuple[MenuItem, ProductionPlan | None, str | None, int]]:
     stock = _method(method, safety_stock)
     nonnegative(allowed_shortage, "Допустимый дефицит")
     ids = [venue.id for venue in repo.get_venues(session, venue_ids)]
     history = _history(session, ids, forecast_date, observed_dates)
     result = []
     for venue_id in ids:
+        reserved = orders.get_reserved_portions_by_venue(session, venue_id, forecast_date)
         for dish in repo.get_menu(session, venue_id):
-            if not dish.is_active:
+            portions = reserved.get(dish.id, 0)
+            if not dish.is_active and not portions:
                 continue
             try:
                 plan = _optimized(history, dish, forecast_date, method=method, stock=stock,
-                                  allowed_shortage=allowed_shortage)
+                                  allowed_shortage=allowed_shortage, reserved_portions=portions)
             except ProductionError as exc:
-                result.append((dish, None, str(exc)))
+                result.append((dish, None, str(exc), portions))
             else:
-                result.append((dish, plan, None))
+                result.append((dish, plan, None, portions))
     return result
 
 
@@ -331,14 +350,14 @@ def generate_production_plan(
     records = [
         {"date": forecast_date, "venue_id": dish.venue_id, "venue_name": venues[dish.venue_id],
          "dish_id": dish.id, "dish_name": dish.name, "available": plan is not None,
-         **(production_plan_record(plan) if plan else {"reason": error})}
-        for dish, plan, error in _daily_plans(
+         **(production_plan_record(plan) if plan else {"reason": error, "reserved_portions": portions})}
+        for dish, plan, error, portions in _daily_plans(
             session, forecast_date, venue_ids=venues, method=method, safety_stock=safety_stock,
             allowed_shortage=allowed_shortage, observed_dates=observed_dates,
         )
     ]
     return pd.DataFrame(records, columns=PLAN_COLUMNS).astype(
-        {column: "Int64" for column in PLAN_INTEGER_COLUMNS},
+        {column: "Int64" for column in (*PLAN_INTEGER_COLUMNS, *PLAN_RESERVATION_COLUMNS)},
     )
 
 

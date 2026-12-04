@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from core._observations import ObservationDates, observation_dates
 from core.database import repository as repo
 from core.database.models import Receipt, Venue
-from core.traffic import interval_delta
+from core.traffic import bucket_start, interval_delta
 
 LOAD_THRESHOLDS = (
     (0.50, "низкая"), (0.75, "средняя"), (1.00, "высокая"),
@@ -78,20 +78,25 @@ def _count(stamps: list[time], start: time, end: time | None) -> int:
     return upper - bisect_left(stamps, start)
 
 
-def _availability(venue: Venue, start: time, end: time) -> str:
+def _availability(venue: Venue, start: time, end: time, *, ends_at_midnight: bool = False) -> str:
     opening, closing = venue.opening_time, venue.closing_time
     if not venue.is_active:
         raise ForecastError(f"{venue.name} (ID {venue.id}): заведение неактивно")
     if opening is not None and closing is not None:
         if opening == closing:
             raise ForecastError(f"{venue.name} (ID {venue.id}): требуется уточнить часы работы")
-        available = (
-            opening <= start and end <= closing
-            if opening < closing else opening <= start or end <= closing
-        )
+        if ends_at_midnight:
+            available = closing < opening <= start
+        else:
+            available = (
+                opening <= start and end <= closing
+                if opening < closing else opening <= start or end <= closing
+            )
         status = "confirmed"
     else:
-        available = (opening is None or opening <= start) and (closing is None or end <= closing)
+        available = (opening is None or opening <= start) and (
+            closing is None or (closing == time.min if ends_at_midnight else end <= closing)
+        )
         status = "unknown"
     if not available:
         raise ForecastError(f"{venue.name} (ID {venue.id}): интервал выходит за часы работы")
@@ -101,14 +106,18 @@ def _availability(venue: Venue, start: time, end: time) -> str:
 def _forecast_windows(
     session: Session, venue_ids: Iterable[int] | None, forecast_date: date,
     windows: list[tuple[time, time]], observed_dates: ObservationDates | None,
-    *, allow_partial_hours: bool = False,
+    *, allow_partial_hours: bool = False, history_days: int | None = None, ends_at_midnight: bool = False,
 ) -> ForecastComparison:
     ids = None if venue_ids is None else list(dict.fromkeys(int(venue_id) for venue_id in venue_ids))
     venues = repo.get_venues(session, ids)
     found = {venue.id for venue in venues}
     errors = {venue_id: f"Заведение ID {venue_id} не найдено" for venue_id in (ids or []) if venue_id not in found}
+    if history_days is not None and history_days <= 0:
+        raise ValueError("Глубина истории должна быть положительной")
+    first_day = forecast_date - timedelta(days=history_days) if history_days is not None else date.min
     receipts = repo.get_receipts(
-        session, venue_ids=found, end=datetime.combine(forecast_date, time.min),
+        session, venue_ids=found, start=datetime.combine(first_day, time.min),
+        end=datetime.combine(forecast_date, time.min),
     )
     dates = observation_dates(session, found, receipts, observed_dates)
     times = _receipt_times(receipts)
@@ -128,7 +137,7 @@ def _forecast_windows(
                 if not available_windows and availability_error is not None:
                     raise availability_error
             else:
-                hours = _availability(venue, windows[0][0], windows[-1][1])
+                hours = _availability(venue, windows[0][0], windows[-1][1], ends_at_midnight=ends_at_midnight)
                 available_windows = [(start, end, hours) for start, end in windows]
             capacity = venue.capacity_per_hour
             if capacity is None or capacity <= 0:
@@ -138,7 +147,7 @@ def _forecast_windows(
                 )
             days = [
                 day for day in dates[venue.id]
-                if day < forecast_date and day.weekday() == forecast_date.weekday()
+                if first_day <= day < forecast_date and day.weekday() == forecast_date.weekday()
             ]
             if not days:
                 raise ForecastError(
@@ -150,9 +159,11 @@ def _forecast_windows(
 
         stamps = times.get(venue.id, {})
         for start, end, hours in available_windows:
-            total = sum(_count(stamps.get(day, []), start, end) for day in days)
+            total = sum(_count(stamps.get(day, []), start, None if ends_at_midnight else end) for day in days)
             expected = Fraction(total, len(days))
             duration = (datetime.combine(forecast_date, end) - datetime.combine(forecast_date, start))
+            if ends_at_midnight:
+                duration += timedelta(days=1)
             interval_capacity = capacity * Fraction(duration // MICROSECOND, HOUR_MICROSECONDS)
             ratio = expected / interval_capacity
             status = next((label for limit, label in LOAD_THRESHOLDS if ratio <= limit), "перегрузка")
@@ -167,9 +178,17 @@ def _forecast_windows(
 def compare_load(
     session: Session, forecast_date: date, start_time: time, end_time: time, *,
     venue_ids: Iterable[int] | None = None, observed_dates: ObservationDates | None = None,
+    history_days: int | None = None, ends_at_midnight: bool = False,
 ) -> ForecastComparison:
-    _validate_times(start_time, end_time)
-    return _forecast_windows(session, venue_ids, forecast_date, [(start_time, end_time)], observed_dates)
+    if ends_at_midnight:
+        if start_time.tzinfo is not None or end_time != time.min or end_time.tzinfo is not None:
+            raise ValueError("Укажите местное время и полночь как конец интервала")
+    else:
+        _validate_times(start_time, end_time)
+    return _forecast_windows(
+        session, venue_ids, forecast_date, [(start_time, end_time)], observed_dates,
+        history_days=history_days, ends_at_midnight=ends_at_midnight,
+    )
 
 
 def forecast_load(
@@ -188,19 +207,20 @@ def forecast_series(
     session: Session, forecast_date: date, start_time: time, end_time: time, *,
     venue_ids: Iterable[int] | None = None, interval_minutes: int = 15,
     observed_dates: ObservationDates | None = None,
-    allow_partial_hours: bool = False,
+    allow_partial_hours: bool = False, history_days: int | None = None, align_to_clock: bool = False,
 ) -> ForecastComparison:
     _validate_times(start_time, end_time)
     step = interval_delta(interval_minutes)
     tick, stop = datetime.combine(forecast_date, start_time), datetime.combine(forecast_date, end_time)
     windows = []
     while tick < stop:
-        next_tick = min(stop, tick + step)
+        boundary = bucket_start(tick, interval_minutes) if align_to_clock else tick
+        next_tick = min(stop, boundary + step)
         windows.append((tick.time(), next_tick.time()))
         tick = next_tick
     return _forecast_windows(
         session, venue_ids, forecast_date, windows, observed_dates,
-        allow_partial_hours=allow_partial_hours,
+        allow_partial_hours=allow_partial_hours, history_days=history_days,
     )
 
 

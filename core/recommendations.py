@@ -4,12 +4,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from math import ceil
 from pathlib import Path
 
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from core import economics, forecast, production
+from core import balancing, economics, forecast, production
 from core._observations import ObservationDates, observation_dates
 from core.database import repository as repo
 from core.database.models import MenuItem, Receipt
@@ -115,11 +116,11 @@ def _alternative_dishes(session: Session, source: int, target: int) -> tuple[Alt
 def _economic_scenario(
     source: forecast.LoadForecast, target: forecast.LoadForecast, pairs: tuple[AlternativeDish, ...],
     history: _PurchaseHistory | None, acceptance_rate: Decimal,
-    plans: Mapping[int, production.ProductionPlan],
+    plans: Mapping[int, production.ProductionPlan], transfer_limit: int | None = None,
 ) -> tuple:
     transfer = economics.estimate_transfer(
         source.expected_receipts, source.interval_capacity, target.expected_receipts,
-        target.interval_capacity, acceptance_rate=acceptance_rate,
+        target.interval_capacity, acceptance_rate=acceptance_rate, transfer_limit=transfer_limit,
     )
     if not transfer.expected_transfer or not pairs or history is None:
         return transfer, None, None, None
@@ -155,7 +156,7 @@ def generate_load_recommendations(
     campus_id: int | None = None, venue_ids: Iterable[int] | None = None,
     interval_minutes: int = 15, acceptance_rate: economics.Number = economics.DEFAULT_ACCEPTANCE_RATE,
     observed_dates: ObservationDates | None = None,
-    production_plans: Mapping[int, production.ProductionPlan] | None = None,
+    production_plans: Mapping[int, production.ProductionPlan] | None = None, shared_reserve: Decimal | None = None,
 ) -> list[LoadRecommendation]:
     venues = _campus_venues(session, campus_id, venue_ids)
     rate = economics.acceptance_fraction(acceptance_rate)
@@ -164,14 +165,20 @@ def generate_load_recommendations(
     )
     dynamics = forecast.forecast_series(
         session, day, start_time, end_time, venue_ids=venues, interval_minutes=interval_minutes,
-        observed_dates=observed_dates, allow_partial_hours=True,
+        observed_dates=observed_dates, allow_partial_hours=True, align_to_clock=shared_reserve is not None,
     )
     means = {row.venue_id: row.load_ratio for row in comparison.forecasts}
     by_venue = defaultdict(list)
     by_time = defaultdict(list)
+    available = {}
+    paused = {venue.id for venue in repo.get_venues(session, venues) if venue.recommendations_paused}
     for row in dynamics.forecasts:
         by_venue[row.venue_id].append(row)
         by_time[row.start_time, row.end_time].append(row)
+        if shared_reserve is not None and row.hours_status == "confirmed" and row.venue_id not in paused:
+            available[row.venue_id, row.start_time, row.end_time] = balancing.initial_quota(
+                row.interval_capacity, row.expected_receipts, shared_reserve,
+            )
 
     results = []
     dish_pairs = {}
@@ -200,9 +207,14 @@ def generate_load_recommendations(
             continue
 
         for row in problems:
+            def reserve(candidate):
+                return available.get((candidate.venue_id, candidate.start_time, candidate.end_time), 0)
+
             candidates = [
                 candidate for candidate in by_time[row.start_time, row.end_time]
-                if candidate.venue_id != row.venue_id and candidate.load_status in FREE_STATUSES
+                if candidate.venue_id != row.venue_id and (
+                    candidate.load_status in FREE_STATUSES if shared_reserve is None else reserve(candidate) > 0
+                )
             ]
             target = min(candidates, key=lambda candidate: (
                 candidate.hours_status != "confirmed", candidate.load_ratio, candidate.venue_id,
@@ -227,7 +239,13 @@ def generate_load_recommendations(
                 if severity == "перегрузка":
                     if pairs and purchase_history is None:
                         purchase_history = _purchase_history(session, venues, day, observed_dates)
-                    scenario = _economic_scenario(row, target, pairs, purchase_history, rate, production_plans or {})
+                    limit = reserve(target) if shared_reserve is not None else None
+                    scenario = _economic_scenario(
+                        row, target, pairs, purchase_history, rate, production_plans or {}, limit,
+                    )
+                    if limit is not None:
+                        key = target.venue_id, target.start_time, target.end_time
+                        available[key] -= ceil(scenario[0].potential_transfer)
             results.append(LoadRecommendation(
                 day, row.start_time, row.end_time, venue_id, venue_name, mean_load, peak.load_ratio,
                 row.load_ratio, severity, "relieve" if severity == "перегрузка" else "warn",
@@ -253,7 +271,7 @@ def generate_weekly_recommendations(
     start_time: time, end_time: time, interval_minutes: int = 15,
     method: str = "max", safety_stock: economics.Number = 0, allowed_shortage: economics.Number = 0,
     acceptance_rate: economics.Number = economics.DEFAULT_ACCEPTANCE_RATE,
-    observed_dates: ObservationDates | None = None,
+    observed_dates: ObservationDates | None = None, shared_reserve: Decimal | None = None,
 ) -> pd.DataFrame:
     if end_date < start_date:
         raise ValueError("Дата окончания плана должна быть не раньше даты начала")
@@ -265,25 +283,27 @@ def generate_weekly_recommendations(
             session, day, venue_ids=venues, method=method, safety_stock=safety_stock,
             allowed_shortage=allowed_shortage, observed_dates=observed_dates,
         )
-        plans = {dish.id: plan for dish, plan, _ in daily if plan is not None}
+        plans = {dish.id: plan for dish, plan, _, _ in daily if plan is not None}
         load = generate_load_recommendations(
             session, day, start_time, end_time, campus_id=campus_id, venue_ids=venues,
             interval_minutes=interval_minutes, acceptance_rate=acceptance_rate,
-            observed_dates=observed_dates, production_plans=plans,
+            observed_dates=observed_dates, production_plans=plans, shared_reserve=shared_reserve,
         )
         records.extend({"kind": "load", **recommendation_record(row)} for row in load)
         records.extend(
             {"kind": "production", "date": day, "venue_id": dish.venue_id, "venue_name": venues[dish.venue_id],
              "dish_id": dish.id, "dish_name": dish.name,
              "recommendation_type": "produce" if plan else "unavailable",
-             **(production.production_plan_record(plan) if plan else {"reason": error})}
-            for dish, plan, error in daily
+             **(production.production_plan_record(plan) if plan else {"reason": error, "reserved_portions": portions})}
+            for dish, plan, error, portions in daily
         )
     if not records:
         return pd.DataFrame(columns=["kind", "date", "venue_id", "venue_name", "recommendation_type", "reason"])
     frame = pd.DataFrame(records)
     return frame.astype({
-        column: "Int64" for column in (*production.PLAN_INTEGER_COLUMNS, "alternative_venue_id")
+        column: "Int64" for column in (
+            *production.PLAN_INTEGER_COLUMNS, *production.PLAN_RESERVATION_COLUMNS, "alternative_venue_id",
+        )
         if column in frame
     })
 

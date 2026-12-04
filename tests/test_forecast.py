@@ -36,6 +36,14 @@ def test_exact_forecast_math_and_future_exclusion(session, add_receipts):
     assert sum(row.expected_receipts for row in series.forecasts) == result.expected_receipts
     assert [row.load_status for row in series.forecasts] == ["высокая", "низкая"]
 
+    aligned = forecast_series(
+        session, day, time(12, 40), time(13, 5), venue_ids=[venue.id], align_to_clock=True,
+    )
+    assert [(row.start_time, row.end_time) for row in aligned.forecasts] == [
+        (time(12, 40), time(12, 45)), (time(12, 45), time(13)), (time(13), time(13, 5)),
+    ]
+    assert [row.expected_receipts for row in aligned.forecasts] == [15, 0, 2]
+
 
 def test_load_errors_opening_hours_and_overload(session, add_receipts):
     first = add_venue(session, name="Настроенное кафе", venue_type="cafe")

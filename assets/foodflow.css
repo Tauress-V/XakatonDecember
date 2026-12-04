@@ -5,12 +5,6 @@
     --foodflow-text: #101e18;
     --foodflow-muted: #4b5e55;
     --foodflow-border: #d9e4dd;
-    --foodflow-surface: #f1f6f3;
-}
-
-[data-testid="stAppViewContainer"] {
-    background: #e6eee9;
-    color: var(--foodflow-text);
 }
 
 [data-testid="stHeader"], [data-testid="stDecoration"] {
@@ -21,7 +15,6 @@
     max-width: 92rem;
     min-height: 100vh;
     padding: 0 1rem 2rem;
-    background: var(--foodflow-surface);
 }
 
 [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"],

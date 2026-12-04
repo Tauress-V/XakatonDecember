@@ -10,8 +10,9 @@ from core.database import repository as repo
 from core.database.connection import DATABASE_SCHEMA_VERSION, initialize_database, make_engine
 from core.importer import import_demo
 from scripts.setup_demo import configure_demo
-from views import operator, student
+from views import operator
 from views.platform import render as render_platform
+from views.student import render as render_student
 
 
 @st.cache_resource
@@ -29,8 +30,7 @@ def database(path, schema_version):
 
 def main():
     st.set_page_config(page_title="FoodFlow", page_icon="🍴", layout="wide")
-    css = (ROOT_DIR / "assets" / "foodflow.css").read_text(encoding="utf-8")
-    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+    st.html(ROOT_DIR / "assets" / "foodflow.css")
     st.markdown('<div class="brand"><span aria-hidden="true">🍴︎</span> FoodFlow</div>', unsafe_allow_html=True)
     st.caption("Роли доступны в демонстрационном режиме без защищённого доступа. Исходный датасет синтетический.")
     role_column, campus_column = st.columns(2)
@@ -53,7 +53,7 @@ def main():
             campus_id = campus_column.selectbox("Кампус", campuses, format_func=campuses.__getitem__)
             venues = repo.get_campus_venues(session, campus_id)
             if role == "Студент":
-                student.render(engine, session, campus_id, venues)
+                render_student(engine, session, campus_id, venues)
             elif role == "Администратор точки питания":
                 operator.render(engine, session, campus_id, venues)
             else:

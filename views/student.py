@@ -86,7 +86,7 @@ def render(engine, session, campus_id, venues):
     if not slots:
         st.info("На выбранную дату нет доступных интервалов. Меню заведений можно посмотреть ниже.")
     if not is_today:
-        st.caption("Предзаказы и предложения FoodFlow доступны на сегодня.")
+        st.caption("Предзаказы доступны на сегодня.")
     categories = dict(session.execute(
         select(Category.id, Category.name).join(MenuItem, MenuItem.category_id == Category.id)
         .where(MenuItem.venue_id.in_(active), MenuItem.is_active).distinct().order_by(Category.name)
@@ -100,24 +100,38 @@ def render(engine, session, campus_id, venues):
         category_id=category if isinstance(category, int) else None,
     )
     filtered = category != "any" or budget is not None
-    offer_slot = slot if is_today else None
-    assigned = balancing.get_assignment(session, campus_id, offer_slot, visitor) if offer_slot and visitor else None
-    if is_today and st.button("Получить предложение FoodFlow", type="primary", disabled=not slot or not visitor,
-                             key=f"get_offer_{slot:%Y%m%d_%H%M}" if slot else "get_offer_no_slot"):
+    open_venues = slots.get(slot, set())
+    comparison = balancing.forecast_slot(session, slot, venue_ids=active) if slot else forecast.ForecastComparison([], {})
+    predictions = {row.venue_id: row for row in comparison.forecasts}
+    assigned = balancing.get_assignment(session, campus_id, slot, visitor) if slot and visitor else None
+    if st.button("Получить предложение FoodFlow", type="primary", disabled=slot is None or visitor is None,
+                 key=f"get_offer_{slot:%Y%m%d_%H%M}" if slot else "get_offer_no_slot"):
         assigned = balancing.issue_recommendation(
             engine, campus_id=campus_id, slot=slot, visitor_id=visitor,
             eligible_venue_ids=menu.keys() if filtered else None,
         )
-        if assigned is None:
-            st.info("На выбранное время дополнительные рекомендации недоступны. "
-                    "Вы можете самостоятельно выбрать любое подходящее заведение.")
-    if is_today and state.visitor == "unavailable":
+        if assigned not in active:
+            visit_options = [
+                venue for venue in catalog if venue.id in open_venues and not venue.recommendations_paused
+                and (not filtered or venue.id in menu)
+            ]
+            visit_options.sort(key=lambda venue: (
+                venue.id not in predictions,
+                predictions[venue.id].load_ratio if venue.id in predictions else 0,
+                venue.opening_time is None or venue.closing_time is None,
+            ))
+            if visit_options:
+                names = ", ".join(venue.name for venue in visit_options[:3])
+                st.info("Дополнительное предложение на этот интервал недоступно. "
+                        f"Варианты для самостоятельного выбора — {names}.")
+            else:
+                st.info("На этот интервал нет подходящих вариантов. Попробуйте другое время или измените фильтры.")
+    if state.visitor == "unavailable":
         st.info("Для получения предложения разрешите хранение анонимного идентификатора в браузере.")
-    if assigned is not None:
-        recommended_venue = repo.get_venue(session, assigned)
+    if assigned in active:
         with st.container(key="recommendation", border=True):
             st.markdown(f'<div class="offer"><div class="offer-label">Предложение FoodFlow</div>'
-                        f'<h2>{escape(recommended_venue.name)}</h2></div>', unsafe_allow_html=True)
+                        f'<h2>{escape(active[assigned])}</h2></div>', unsafe_allow_html=True)
             dishes = menu.get(assigned, [])
             if dishes:
                 st.markdown("**Подходящие блюда**")
@@ -131,9 +145,6 @@ def render(engine, session, campus_id, venues):
 
     st.header("Заведения кампуса")
     st.caption("Исходные часы работы и мощности демонстрационных точек заданы условно.")
-    comparison = balancing.forecast_slot(session, slot, venue_ids=active) if slot else forecast.ForecastComparison([], {})
-    predictions = {row.venue_id: row for row in comparison.forecasts}
-    open_venues = slots.get(slot, set())
     for index in range(0, len(catalog), 3):
         with st.container(key=f"venue_cards_{index}"):
             columns = st.columns(min(3, len(catalog) - index))
@@ -141,7 +152,7 @@ def render(engine, session, campus_id, venues):
                 with column.container(border=True):
                     venue_card(
                         engine, session, venue, predictions.get(venue.id), comparison.errors.get(venue.id),
-                        menu.get(venue.id, []), filtered, visitor, offer_slot if venue.id in open_venues else None,
+                        menu.get(venue.id, []), filtered, visitor, slot if is_today and venue.id in open_venues else None,
                     )
 
 

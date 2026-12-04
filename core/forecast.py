@@ -107,7 +107,8 @@ def venue_availability(venue: Venue, start: time, end: time, *, ends_at_midnight
 def _forecast_windows(
     session: Session, venue_ids: Iterable[int] | None, forecast_date: date,
     windows: list[tuple[time, time]], observed_dates: ObservationDates | None,
-    *, allow_partial_hours: bool = False, history_days: int | None = None, ends_at_midnight: bool = False,
+    *, allow_partial_hours: bool = False, history_days: int | None = None,
+    max_weekday_samples: int | None = None, ends_at_midnight: bool = False,
 ) -> ForecastComparison:
     ids = None if venue_ids is None else list(dict.fromkeys(int(venue_id) for venue_id in venue_ids))
     venues = repo.get_venues(session, ids)
@@ -115,6 +116,8 @@ def _forecast_windows(
     errors = {venue_id: f"Заведение ID {venue_id} не найдено" for venue_id in (ids or []) if venue_id not in found}
     if history_days is not None and history_days <= 0:
         raise ValueError("Глубина истории должна быть положительной")
+    if max_weekday_samples is not None and max_weekday_samples <= 0:
+        raise ValueError("Число исторических наблюдений должно быть положительным")
     first_day = forecast_date - timedelta(days=history_days) if history_days is not None else date.min
     receipts = repo.get_receipts(
         session, venue_ids=found, start=datetime.combine(first_day, time.min),
@@ -146,10 +149,11 @@ def _forecast_windows(
                     f"{venue.name} (ID {venue.id}): укажите положительную пропускную "
                     "способность в настройках заведения"
                 )
-            days = [
+            comparable_days = (
                 day for day in dates[venue.id]
                 if first_day <= day < forecast_date and day.weekday() == forecast_date.weekday()
-            ]
+            )
+            days = sorted(comparable_days, reverse=True)[:max_weekday_samples]
             if not days:
                 raise ForecastError(
                     f"{venue.name} (ID {venue.id}): недостаточно исторических наблюдений для этого дня недели"
@@ -179,7 +183,7 @@ def _forecast_windows(
 def compare_load(
     session: Session, forecast_date: date, start_time: time, end_time: time, *,
     venue_ids: Iterable[int] | None = None, observed_dates: ObservationDates | None = None,
-    history_days: int | None = None, ends_at_midnight: bool = False,
+    history_days: int | None = None, max_weekday_samples: int | None = None, ends_at_midnight: bool = False,
 ) -> ForecastComparison:
     if ends_at_midnight:
         if start_time.tzinfo is not None or end_time != time.min or end_time.tzinfo is not None:
@@ -188,7 +192,7 @@ def compare_load(
         _validate_times(start_time, end_time)
     return _forecast_windows(
         session, venue_ids, forecast_date, [(start_time, end_time)], observed_dates,
-        history_days=history_days, ends_at_midnight=ends_at_midnight,
+        history_days=history_days, max_weekday_samples=max_weekday_samples, ends_at_midnight=ends_at_midnight,
     )
 
 

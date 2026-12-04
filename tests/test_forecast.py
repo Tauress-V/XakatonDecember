@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime, time
 import pytest
 from sqlalchemy.orm import Session
 
+from core.balancing import forecast_slot
 from core.database.repository import add_venue, get_venues, update_venue_settings
 from core.forecast import (
     ForecastError, backtest_forecast, compare_load, forecast_load, forecast_series,
@@ -101,6 +102,32 @@ def test_demo_backtest_and_forecast_day_with_coverage(demo_engine):
         result = forecast_load(session, cafeteria.id, date(2026, 12, 4), time(12, 40), time(13, 20))
         assert result.historical_days_count == 3
         assert result.interval_capacity == 40
+
+
+def test_slot_forecast_remembers_last_three_observed_weekdays(session, add_receipts):
+    venue = add_venue(session, name="Столовая", venue_type="cafeteria")
+    update_venue_settings(session, venue.id, capacity_per_hour=60, opening_time=time(10), closing_time=time(16))
+    samples = (
+        (date(2026, 10, 30), 2),
+        (date(2026, 11, 6), 6),
+        (date(2026, 11, 13), 9),
+        (date(2026, 11, 26), 24),
+        (date(2026, 11, 27), 12),
+        (date(2026, 12, 25), 90),
+    )
+    lunch = time(12, 45)
+    for day, count in samples:
+        add_receipts(venue.id, datetime.combine(day, lunch), count)
+
+    friday, = forecast_slot(session, datetime(2026, 12, 25, 12, 45), venue_ids=[venue.id]).forecasts
+    thursday, = forecast_slot(session, datetime(2026, 12, 24, 12, 45), venue_ids=[venue.id]).forecasts
+    earlier, = forecast_slot(session, datetime(2026, 11, 27, 12, 45), venue_ids=[venue.id]).forecasts
+    saturday = forecast_slot(session, datetime(2026, 12, 26, 12, 45), venue_ids=[venue.id])
+
+    assert (friday.expected_receipts, friday.historical_days_count, friday.load_ratio) == (9, 3, .6)
+    assert (thursday.expected_receipts, thursday.historical_days_count) == (24, 1)
+    assert earlier.expected_receipts == pytest.approx((2 + 6 + 9) / 3)
+    assert not saturday.forecasts and "этого дня недели" in saturday.errors[venue.id]
 
 
 def test_comparison_sorting_and_explicit_zero_day(session, add_receipts):

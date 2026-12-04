@@ -1,4 +1,4 @@
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -15,7 +15,7 @@ from core.database.models import Campus, IssuedRecommendation, LunchRecommendati
 from core.traffic import bucket_start
 
 INTERVAL_MINUTES = 15
-HISTORY_DAYS = 21
+FORECAST_WEEKDAY_SAMPLES = 3
 DEFAULT_RESERVE = Decimal("0.10")
 DEFAULT_HOURLY_LIMIT = 20
 
@@ -73,6 +73,14 @@ def _slot_end(slot: datetime) -> datetime:
     return slot + timedelta(minutes=INTERVAL_MINUTES)
 
 
+def forecast_slot(session: Session, slot: datetime, *, venue_ids: Iterable[int]) -> forecast.ForecastComparison:
+    end = _slot_end(slot)
+    return forecast.compare_load(
+        session, slot.date(), slot.time(), end.time(), venue_ids=venue_ids,
+        max_weekday_samples=FORECAST_WEEKDAY_SAMPLES, ends_at_midnight=end.date() != slot.date(),
+    )
+
+
 def _campus_issued(session: Session, campus_id: int, venue_ids: list[int], start: datetime, stop: datetime) -> int:
     issued = session.scalar(select(func.count()).select_from(IssuedRecommendation).where(
         IssuedRecommendation.campus_id == campus_id,
@@ -90,10 +98,7 @@ def campus_quota(session: Session, campus_id: int, slot: datetime) -> CampusQuot
     end = _slot_end(slot)
     venues = repo.get_campus_venues(session, campus_id)
     ids = [venue.id for venue in venues]
-    comparison = forecast.compare_load(
-        session, slot.date(), slot.time(), end.time(), venue_ids=ids,
-        history_days=HISTORY_DAYS, ends_at_midnight=end.date() != slot.date(),
-    )
+    comparison = forecast_slot(session, slot, venue_ids=ids)
     forecasts = {row.venue_id: row for row in comparison.forecasts}
     reserve, hourly_limit = get_settings(session, campus_id)
     issued = {}
